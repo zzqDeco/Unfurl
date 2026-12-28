@@ -76,7 +76,7 @@ model {
       }
     }
 
-    order = subsystem 'Order Domain' 'Checkout orchestration and durable order ledger' {
+    orders = subsystem 'Order Domain' 'Checkout orchestration and durable order ledger' {
       #critical
       api = component 'Order gRPC API' {
         technology 'Go / gRPC'
@@ -144,28 +144,28 @@ model {
 
   customer -> mall.edge.gateway 'Browse & checkout' 'HTTPS'
   merchant -> mall.edge.gateway 'Manage inventory' 'HTTPS'
-  ops -> mall.order.api 'Inspect stuck sagas' 'gRPC'
+  ops -> mall.orders.api 'Inspect stuck sagas' 'gRPC'
   mall.edge.gateway -> mall.edge.web_bff 'Route storefront' 'HTTP/2'
   mall.edge.gateway -> mall.edge.merchant_bff 'Route seller portal' 'HTTP/2'
 
-  mall.edge.web_bff -> mall.order.api 'Create & query order' 'gRPC'
+  mall.edge.web_bff -> mall.orders.api 'Create & query order' 'gRPC'
   mall.edge.merchant_bff -> mall.inventory.rpc 'Adjust stock' 'gRPC'
-  mall.order.api -> mall.order.saga 'Trigger checkout saga' 'In-proc'
-  mall.order.api -> mall.order.order_db 'Read/write orders' 'SQL'
-  mall.order.saga -> mall.order.order_db 'Persist saga state' 'SQL'
-  mall.order.saga -> mall.order.outbox 'Publish OrderPaid' 'Kafka'
-  mall.order.saga -> mall.inventory.rpc 'Reserve stock' 'gRPC'
+  mall.orders.api -> mall.orders.saga 'Trigger checkout saga' 'In-proc'
+  mall.orders.api -> mall.orders.order_db 'Read/write orders' 'SQL'
+  mall.orders.saga -> mall.orders.order_db 'Persist saga state' 'SQL'
+  mall.orders.saga -> mall.orders.outbox 'Publish OrderPaid' 'Kafka'
+  mall.orders.saga -> mall.inventory.rpc 'Reserve stock' 'gRPC'
 
   mall.inventory.rpc -> mall.inventory.cache 'Check & decrement ATP' 'RESP'
   mall.inventory.rpc -> mall.inventory.stock_db 'Commit reservation' 'SQL'
 
-  mall.order.saga -> payment.checkout_api 'Create payment intent' 'HTTPS/JSON'
+  mall.orders.saga -> payment.checkout_api 'Create payment intent' 'HTTPS/JSON'
   payment.checkout_api -> payment.ledger_db 'Record authorized hold' 'SQL'
   payment.webhook -> payment.ledger_db 'Mark settled entry' 'SQL'
-  payment.webhook -[async]-> mall.order.api 'Payment settled webhook' 'HTTPS'
-  mall.order.outbox -[async]-> mall.fulfillment 'Dispatch shipment' 'Kafka'
+  payment.webhook -[async]-> mall.orders.api 'Payment settled webhook' 'HTTPS'
+  mall.orders.outbox -[async]-> mall.fulfillment 'Dispatch shipment' 'Kafka'
   mall.fulfillment -> mall.inventory.rpc 'Confirm stock deduct' 'gRPC'
-  mall.order.saga -[async]-> notify 'Send order confirmation' 'Webhook'
+  mall.orders.saga -[async]-> notify 'Send order confirmation' 'Webhook'
   mall.fulfillment -[async]-> notify 'Send tracking update' 'Webhook'
 }
 
@@ -177,6 +177,6 @@ views {
 
   view order_focus {
     title 'Order & Payment Deep Dive'
-    include customer, mall.edge.*, mall.order.*, payment.*
+    include customer, mall.edge.*, mall.orders.*, payment.*
   }
 }

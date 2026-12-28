@@ -1,0 +1,102 @@
+import { readFileSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import type { ArchModel } from "@unfurl/contracts";
+import { LikeC4 } from "likec4";
+import {
+  normalizeLikeC4Model,
+  type LikeC4ComputedModelLike,
+} from "./extract.ts";
+
+export class C4LoaderError extends Error {
+  readonly diagnostics: readonly string[];
+
+  constructor(message: string, diagnostics: readonly string[] = []) {
+    super(message);
+    this.name = "C4LoaderError";
+    this.diagnostics = diagnostics;
+  }
+}
+
+function formatErrors(likec4: LikeC4): string[] {
+  return likec4.getErrors().map((err) => {
+    const loc = err.sourceFsPath
+      ? `${err.sourceFsPath}:${err.line + 1}`
+      : `line ${err.line + 1}`;
+    return `[${loc}] ${err.message}`;
+  });
+}
+
+export async function loadArchModelFromSource(source: string): Promise<ArchModel> {
+  const likec4 = await LikeC4.fromSource(source, {
+    printErrors: false,
+    throwIfInvalid: false,
+  });
+  try {
+    const model = await likec4.computedModel();
+    const arch = normalizeLikeC4Model(model as unknown as LikeC4ComputedModelLike);
+    if (likec4.hasErrors() && Object.keys(arch.elements).length === 0) {
+      const diagnostics = formatErrors(likec4);
+      throw new C4LoaderError(
+        `Failed to parse LikeC4 source: ${diagnostics.join("; ")}`,
+        diagnostics,
+      );
+    }
+    return arch;
+  } finally {
+    await likec4.dispose();
+  }
+}
+
+export async function loadArchModelFromWorkspace(
+  workspaceOrFilePath: string,
+): Promise<ArchModel> {
+  const absPath = resolve(workspaceOrFilePath);
+  let targetDir = absPath;
+
+  const st = statSync(absPath);
+  if (st.isFile()) {
+    try {
+      const standaloneSource = readFileSync(absPath, "utf8");
+      const likec4File = await LikeC4.fromSource(standaloneSource, {
+        printErrors: false,
+        throwIfInvalid: false,
+      });
+      try {
+        const fileModel = await likec4File.computedModel();
+        const fileArch = normalizeLikeC4Model(
+          fileModel as unknown as LikeC4ComputedModelLike,
+        );
+        if (!likec4File.hasErrors() && Object.keys(fileArch.elements).length > 0) {
+          return fileArch;
+        }
+      } finally {
+        await likec4File.dispose();
+      }
+    } catch {
+      // Fall back to loading the parent workspace directory for multi-file projects
+    }
+    targetDir = dirname(absPath);
+  }
+
+  const likec4 = await LikeC4.fromWorkspace(targetDir, {
+    printErrors: false,
+    throwIfInvalid: false,
+    graphviz: "wasm",
+  });
+  try {
+    const model = await likec4.computedModel();
+    const arch = normalizeLikeC4Model(model as unknown as LikeC4ComputedModelLike);
+    if (likec4.hasErrors() && Object.keys(arch.elements).length === 0) {
+      const diagnostics = formatErrors(likec4);
+      throw new C4LoaderError(
+        `Failed to parse LikeC4 workspace '${targetDir}': ${diagnostics.join("; ")}`,
+        diagnostics,
+      );
+    }
+    return arch;
+  } finally {
+    await likec4.dispose();
+  }
+}
+
+export { normalizeLikeC4Model } from "./extract.ts";

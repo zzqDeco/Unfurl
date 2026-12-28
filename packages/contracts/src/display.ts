@@ -1,0 +1,65 @@
+import type { Point, Rect } from "./layout.ts";
+import type { Fqn } from "./model.ts";
+import type { FrontierNode, FrontierNodeMode, ProjectedEdge } from "./projection.ts";
+
+export type LodTier = 0 | 1 | 2;
+
+export interface CameraState {
+  readonly panX: number;
+  readonly panY: number;
+  readonly zoom: number;
+}
+
+export type NodeActionKind = "unfurl" | "refurl" | "enter-scope";
+
+export interface DisplayNodeAction {
+  readonly kind: NodeActionKind;
+  readonly nodeId: Fqn;
+  readonly rect: Rect;
+}
+
+export interface DisplayNodeItem {
+  readonly id: Fqn;
+  readonly parentId: Fqn | null;
+  readonly mode: FrontierNodeMode;
+  readonly depth: number;
+  readonly rect: Rect;
+  readonly headerHeight: number;
+  readonly opacity: number;
+  readonly morphProgress: number;
+  readonly isSpotlighted: boolean;
+  readonly isHovered: boolean;
+  readonly isSelected: boolean;
+  readonly isExiting: boolean;
+  readonly frontier: FrontierNode;
+  readonly actions: readonly DisplayNodeAction[];
+}
+
+export interface DisplayEdgeItem {
+  readonly id: string;
+  readonly source: Fqn;
+  readonly target: Fqn;
+  readonly points: readonly Point[];
+  readonly labelAnchor: Point;
+  readonly opacity: number;
+  readonly isSpotlighted: boolean;
+  readonly isHovered: boolean;
+  readonly isSelected: boolean;
+  readonly isExiting: boolean;
+  readonly edge: ProjectedEdge;
+}
+
+export interface DisplayList {
+  readonly camera: CameraState;
+  readonly lod: LodTier;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly nodes: readonly DisplayNodeItem[];
+  readonly edges: readonly DisplayEdgeItem[];
+}
+
+export type HitTarget =
+  | { readonly type: "node-action"; readonly action: NodeActionKind; readonly nodeId: Fqn }
+  | { readonly type: "node"; readonly nodeId: Fqn }
+  | { readonly type: "edge"; readonly edgeId: string }
+  | { readonly type: "container"; readonly nodeId: Fqn };
