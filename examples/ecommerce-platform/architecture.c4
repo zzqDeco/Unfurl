@@ -1,0 +1,182 @@
+specification {
+  element person {
+    style {
+      shape person
+      color slate
+    }
+  }
+  element system {
+    style {
+      color primary
+    }
+  }
+  element subsystem {
+    style {
+      color indigo
+    }
+  }
+  element service {
+    style {
+      color sky
+    }
+  }
+  element component {
+    style {
+      color blue
+    }
+  }
+  element database {
+    style {
+      shape cylinder
+      color amber
+    }
+  }
+  element queue {
+    style {
+      shape queue
+      color green
+    }
+  }
+  element external {
+    style {
+      color muted
+      border dashed
+    }
+  }
+
+  relationship async {
+    line dashed
+    color amber
+  }
+
+  tag core
+  tag critical
+  tag storage
+}
+
+model {
+  customer = person 'Customer' 'Shopper browsing storefront and placing orders'
+  merchant = person 'Merchant' 'Seller managing catalog and fulfillment'
+  ops = person 'SRE / Ops' 'On-call engineer monitoring checkout health'
+
+  mall = system 'Commerce Cloud' 'Core multi-tenant e-commerce platform' {
+    #core
+    edge = subsystem 'Edge & BFF' 'Public ingress and client-facing aggregation' {
+      gateway = service 'API Gateway' {
+        technology 'Envoy'
+        description 'TLS termination, rate limiting, and JWT validation'
+      }
+      web_bff = service 'Web BFF' {
+        technology 'TypeScript / Bun'
+        description 'Storefront checkout and cart composition'
+      }
+      merchant_bff = service 'Merchant BFF' {
+        technology 'Go'
+        description 'Seller portal API aggregation'
+      }
+    }
+
+    order = subsystem 'Order Domain' 'Checkout orchestration and durable order ledger' {
+      #critical
+      api = component 'Order gRPC API' {
+        technology 'Go / gRPC'
+        description 'Order creation, status queries, and webhook ingestion'
+      }
+      saga = component 'Checkout Saga Orchestrator' {
+        technology 'Go'
+        description 'Coordinates inventory reservation and payment clearing'
+      }
+      outbox = queue 'Order Outbox' {
+        technology 'Kafka'
+        description 'Transactional domain event stream'
+      }
+      order_db = database 'Orders PostgreSQL' {
+        #storage
+        technology 'PostgreSQL 16'
+        description 'Primary transactional orders and saga state store'
+      }
+    }
+
+    inventory = subsystem 'Inventory Domain' 'Real-time SKU reservation and stock ledger' {
+      rpc = component 'Stock Reservation RPC' {
+        technology 'Rust / Tonic'
+        description 'Idempotent inventory hold and release service'
+      }
+      cache = database 'Stock Redis' {
+        #storage
+        technology 'Redis Cluster'
+        description 'Low-latency available-to-promise counter cache'
+      }
+      stock_db = database 'Inventory PostgreSQL' {
+        #storage
+        technology 'PostgreSQL 16'
+        description 'Authoritative warehouse SKU quantities'
+      }
+    }
+
+    fulfillment = service 'Fulfillment Worker' {
+      technology 'Go'
+      description 'Generates shipping labels and warehouse picklists'
+    }
+  }
+
+  payment = system 'Payment Clearing' 'PSP orchestration, capture, and ledger settlement' {
+    #critical
+    checkout_api = service 'Payment Intent API' {
+      technology 'Go / REST'
+      description 'Creates and captures payment intents'
+    }
+    webhook = service 'Webhook Dispatcher' {
+      technology 'Go'
+      description 'Verifies PSP signatures and delivers settlement callbacks'
+    }
+    ledger_db = database 'Ledger DB' {
+      #storage
+      technology 'PostgreSQL'
+      description 'Double-entry financial settlement journal'
+    }
+  }
+
+  notify = external 'Notification Hub' {
+    technology 'SES / APNs'
+    description 'Transactional email and push notifications'
+  }
+
+  customer -> mall.edge.gateway 'Browse & checkout' 'HTTPS'
+  merchant -> mall.edge.gateway 'Manage inventory' 'HTTPS'
+  ops -> mall.order.api 'Inspect stuck sagas' 'gRPC'
+  mall.edge.gateway -> mall.edge.web_bff 'Route storefront' 'HTTP/2'
+  mall.edge.gateway -> mall.edge.merchant_bff 'Route seller portal' 'HTTP/2'
+
+  mall.edge.web_bff -> mall.order.api 'Create & query order' 'gRPC'
+  mall.edge.merchant_bff -> mall.inventory.rpc 'Adjust stock' 'gRPC'
+  mall.order.api -> mall.order.saga 'Trigger checkout saga' 'In-proc'
+  mall.order.api -> mall.order.order_db 'Read/write orders' 'SQL'
+  mall.order.saga -> mall.order.order_db 'Persist saga state' 'SQL'
+  mall.order.saga -> mall.order.outbox 'Publish OrderPaid' 'Kafka'
+  mall.order.saga -> mall.inventory.rpc 'Reserve stock' 'gRPC'
+
+  mall.inventory.rpc -> mall.inventory.cache 'Check & decrement ATP' 'RESP'
+  mall.inventory.rpc -> mall.inventory.stock_db 'Commit reservation' 'SQL'
+
+  mall.order.saga -> payment.checkout_api 'Create payment intent' 'HTTPS/JSON'
+  payment.checkout_api -> payment.ledger_db 'Record authorized hold' 'SQL'
+  payment.webhook -> payment.ledger_db 'Mark settled entry' 'SQL'
+  payment.webhook -[async]-> mall.order.api 'Payment settled webhook' 'HTTPS'
+  mall.order.outbox -[async]-> mall.fulfillment 'Dispatch shipment' 'Kafka'
+  mall.fulfillment -> mall.inventory.rpc 'Confirm stock deduct' 'gRPC'
+  mall.order.saga -[async]-> notify 'Send order confirmation' 'Webhook'
+  mall.fulfillment -[async]-> notify 'Send tracking update' 'Webhook'
+}
+
+views {
+  view index {
+    title 'System Landscape'
+    include *
+  }
+
+  view order_focus {
+    title 'Order & Payment Deep Dive'
+    include customer, mall.edge.*, mall.order.*, payment.*
+  }
+}
