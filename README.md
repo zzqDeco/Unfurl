@@ -28,17 +28,27 @@ bun run build
 bun run unfurl ./examples/ecommerce-platform --port 4321
 ```
 
-## Controls
+## Controls & Pure-Keyboard Workflow
+
+Unfurl supports a 100% mouse-free keyboard workflow alongside pointer gestures. Press `?` inside the canvas at any time to open the shortcut cheatsheet.
 
 | Gesture / Shortcut | Action |
 | :--- | :--- |
-| **Double-Click Card / Click `[+N]`** | Unfurl 1 level in place |
-| **Double-Click Container Header / Click `−`** | Refurl (collapse) container smoothly |
-| **`Alt` + Double-Click** | Recursively unfurl subtree (guarded at 50 nodes) |
-| **Click Bundled Edge `[×K]`** | Open Edge-Unfurl popover & expand caller/callee endpoints |
-| **Select Node + `S`** | Toggle 1-Hop Spotlight isolation |
-| **`Cmd+K` / `Ctrl+K`** | Fuzzy search any element (including folded leaves) & auto-unfurl path |
-| **Scroll / Pinch / Drag** | Pan & cursor-centered semantic zoom |
+| **`↑` `↓` `←` `→`** (`⇧` for 2×) / **`⇧+H/J/K/L`** | Smooth 120fps canvas pan |
+| **`Space` + Drag** / **Middle-Click Drag** | Temporary Hand Tool pan (ignores node clicks) |
+| **`+` / `=`**, **`-`**, **`0`**, **`F`** | Zoom in, zoom out, reset 100%, fit to screen |
+| **`H` `J` `K` `L`** | 2D spatial focus navigation (Left / Down / Up / Right) |
+| **`Tab` / `⇧Tab`** | Cycle visible nodes (or active edges) sequentially |
+| **`[` / `]`** | Climb focus to parent container / step into first child |
+| **`Enter` / `O`** (or Double-Click) | Unfurl / refurl selected node (or unfurl selected edge endpoints) |
+| **`⌥+Enter`** (or `Alt` + Double-Click) | Recursively unfurl subtree (guarded at 50 nodes) |
+| **`C` / `⇧C`** | Collapse selected container (or parent) / collapse all |
+| **`E` / `⇧E`** → **`Enter`** | Cycle incident edges, preview Edge-Unfurl popover, and unfurl both endpoints |
+| **`⌘Enter` / `⌫`** | Focus selected container as root scope / exit scope one level up |
+| **`/` / `⌘K` / `Ctrl+K`** | Fuzzy search any element (including folded leaves) & auto-unfurl path |
+| **`V`** → **`↑↓` / `1–9` / `↵`** | Open preset Views menu and switch views via keyboard |
+| **`S` / `D` / `T` / `I`** | Toggle 1-Hop Spotlight · Layout Direction · Theme · Inspector |
+| **`⌘Z` / `⇧⌘Z`** · **`?`** · **`Esc`** | Undo / Redo · Shortcut cheatsheet · Dismiss / Clear |
 
 ## Verification
 

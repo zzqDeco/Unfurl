@@ -1,0 +1,14 @@
+{
+  "name": "@unfurl/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "unfurl": "./src/index.ts"
+  },
+  "dependencies": {
+    "@unfurl/c4-loader": "workspace:*",
+    "@unfurl/contracts": "workspace:*",
+    "chokidar": "^4.0.3"
+  }
+}

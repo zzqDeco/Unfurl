@@ -1,0 +1,648 @@
+import type {
+  DisplayEdgeItem,
+  DisplayList,
+  DisplayNodeItem,
+  ElementShape,
+  LodTier,
+  Point,
+} from "@unfurl/contracts";
+import {
+  getCanvasPalette,
+  type CanvasPalette,
+  type CanvasThemeMode,
+  type SemanticTone,
+} from "./theme.ts";
+
+const SANS_FONT =
+  '-apple-system, BlinkMacSystemFont, "Inter", "SF Pro Display", "PingFang SC", "Segoe UI", sans-serif';
+const MONO_FONT =
+  '"JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace';
+
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function truncateText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+): string {
+  if (maxWidth <= 8) return "";
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ctx.measureText(`${text.slice(0, mid)}…`).width <= maxWidth) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo > 0 ? `${text.slice(0, lo)}…` : "…";
+}
+
+function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  if (maxWidth <= 12 || maxLines <= 0 || text.length === 0) return [];
+  const normalized = text.replace(/\s+/g, " ").trim();
+  const lines: string[] = [];
+  let remaining = normalized;
+
+  while (remaining.length > 0 && lines.length < maxLines) {
+    if (ctx.measureText(remaining).width <= maxWidth) {
+      lines.push(remaining);
+      break;
+    }
+    if (lines.length === maxLines - 1) {
+      lines.push(truncateText(ctx, remaining, maxWidth));
+      break;
+    }
+
+    let lo = 1;
+    let hi = remaining.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (ctx.measureText(remaining.slice(0, mid)).width <= maxWidth) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    let splitAt = lo;
+    const nextCode = remaining.charCodeAt(splitAt);
+    const prevCode = remaining.charCodeAt(splitAt - 1);
+    if (prevCode < 0x2e80 && nextCode < 0x2e80 && remaining[splitAt] !== " ") {
+      const lastSpace = remaining.lastIndexOf(" ", splitAt);
+      if (lastSpace > Math.floor(splitAt * 0.45)) {
+        splitAt = lastSpace;
+      }
+    }
+
+    lines.push(remaining.slice(0, splitAt).trimEnd());
+    remaining = remaining.slice(splitAt).trimStart();
+  }
+
+  return lines;
+}
+
+function drawRoundedPolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: readonly Point[],
+  radius: number,
+): void {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0]!.x, pts[0]!.y);
+  if (pts.length === 2) {
+    ctx.lineTo(pts[1]!.x, pts[1]!.y);
+    return;
+  }
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1]!;
+    const cur = pts[i]!;
+    const next = pts[i + 1]!;
+    const len1 = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    const len2 = Math.hypot(next.x - cur.x, next.y - cur.y);
+    const r = Math.min(radius, len1 * 0.45, len2 * 0.45);
+    if (r > 0.5) {
+      ctx.arcTo(cur.x, cur.y, next.x, next.y, r);
+    } else {
+      ctx.lineTo(cur.x, cur.y);
+    }
+  }
+  const last = pts[pts.length - 1]!;
+  ctx.lineTo(last.x, last.y);
+}
+
+function drawOpenChevronArrow(
+  ctx: CanvasRenderingContext2D,
+  from: Point,
+  to: Point,
+  size: number,
+): void {
+  const angle = Math.atan2(to.y - from.y, to.x - from.x);
+  const spread = Math.PI / 5.5;
+  ctx.beginPath();
+  ctx.moveTo(
+    to.x - size * Math.cos(angle - spread),
+    to.y - size * Math.sin(angle - spread),
+  );
+  ctx.lineTo(to.x, to.y);
+  ctx.lineTo(
+    to.x - size * Math.cos(angle + spread),
+    to.y - size * Math.sin(angle + spread),
+  );
+  ctx.stroke();
+}
+
+function resolveTone(palette: CanvasPalette, colorKey: string): SemanticTone {
+  return palette.tones[colorKey] ?? palette.defaultTone;
+}
+
+function drawShapeGlyph(
+  ctx: CanvasRenderingContext2D,
+  shape: ElementShape,
+  cx: number,
+  cy: number,
+  color: string,
+): void {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 1.35;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  if (shape === "cylinder") {
+    const rx = 4.8;
+    const ry = 2.0;
+    const topY = cy - 4.0;
+    const midY = cy + 0.2;
+    const botY = cy + 4.2;
+
+    ctx.beginPath();
+    ctx.ellipse(cx, topY, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - rx, topY);
+    ctx.lineTo(cx - rx, botY);
+    ctx.ellipse(cx, botY, rx, ry, 0, Math.PI, 0, true);
+    ctx.lineTo(cx + rx, topY);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(cx, midY, rx, ry, 0, Math.PI, 0, true);
+    ctx.stroke();
+  } else if (shape === "person") {
+    ctx.beginPath();
+    ctx.arc(cx, cy - 2.6, 2.3, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy + 6.4, 4.6, Math.PI * 1.18, Math.PI * 1.82);
+    ctx.stroke();
+  } else if (shape === "queue") {
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, cy - 3.2);
+    ctx.lineTo(cx + 5, cy - 3.2);
+    ctx.moveTo(cx - 5, cy);
+    ctx.lineTo(cx + 5, cy);
+    ctx.moveTo(cx - 5, cy + 3.2);
+    ctx.lineTo(cx + 2, cy + 3.2);
+    ctx.stroke();
+  } else if (shape === "browser") {
+    roundRectPath(ctx, cx - 5.5, cy - 4.5, 11, 9, 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - 5.5, cy - 1.5);
+    ctx.lineTo(cx + 5.5, cy - 1.5);
+    ctx.stroke();
+  } else if (shape === "mobile") {
+    roundRectPath(ctx, cx - 3.8, cy - 5.5, 7.6, 11, 1.8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy + 3.2, 0.7, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+export class Canvas2DPainter {
+  private themeMode: CanvasThemeMode = "dark";
+
+  setTheme(mode: CanvasThemeMode): void {
+    this.themeMode = mode;
+  }
+
+  paint(
+    ctx: CanvasRenderingContext2D,
+    displayList: DisplayList,
+    dpr: number,
+  ): void {
+    const palette = getCanvasPalette(this.themeMode);
+    const { camera, lod, viewportWidth, viewportHeight } = displayList;
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. Matte background
+    ctx.fillStyle = palette.background;
+    ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+
+    // 2. Whisper-subtle architectural dot grid
+    this.drawGrid(
+      ctx,
+      palette,
+      camera.panX,
+      camera.panY,
+      camera.zoom,
+      viewportWidth,
+      viewportHeight,
+    );
+
+    // 3. World camera transform
+    ctx.translate(camera.panX, camera.panY);
+    ctx.scale(camera.zoom, camera.zoom);
+
+    // 4. Compound Containers first (back-to-front)
+    for (const node of displayList.nodes) {
+      if (node.mode === "container") {
+        this.drawContainer(ctx, palette, node, lod);
+      }
+    }
+
+    // 5. Edge polylines & arrowheads (below cards)
+    for (const edge of displayList.edges) {
+      this.drawEdgePath(ctx, palette, edge);
+    }
+
+    // 6. Leaf & Collapsed Cards
+    for (const node of displayList.nodes) {
+      if (node.mode !== "container") {
+        this.drawCard(ctx, palette, node, lod);
+      }
+    }
+
+    // 7. Edge labels (above cards so labels are never sliced)
+    for (const edge of displayList.edges) {
+      this.drawEdgeLabel(ctx, palette, edge, lod, camera.zoom);
+    }
+
+    ctx.restore();
+  }
+
+  private drawGrid(
+    ctx: CanvasRenderingContext2D,
+    palette: CanvasPalette,
+    panX: number,
+    panY: number,
+    zoom: number,
+    vw: number,
+    vh: number,
+  ): void {
+    const baseStep = zoom < 0.35 ? 64 : 28;
+    const step = baseStep * zoom;
+    if (step < 11) return;
+
+    const offsetX = ((panX % step) + step) % step;
+    const offsetY = ((panY % step) + step) % step;
+
+    ctx.fillStyle = palette.gridDot;
+    const dotSize = 1.25;
+    for (let x = offsetX; x < vw; x += step) {
+      for (let y = offsetY; y < vh; y += step) {
+        ctx.fillRect(x, y, dotSize, dotSize);
+      }
+    }
+  }
+
+  private drawContainer(
+    ctx: CanvasRenderingContext2D,
+    palette: CanvasPalette,
+    node: DisplayNodeItem,
+    lod: LodTier,
+  ): void {
+    const tone = resolveTone(palette, node.frontier.element.style.color);
+    const { rect } = node;
+    const alpha = node.opacity * (node.isSpotlighted ? 1 : 0.14);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Subtle recessed architectural frame (no heavy header band, no dashed clutter)
+    roundRectPath(ctx, rect.x, rect.y, rect.width, rect.height, 10);
+    ctx.fillStyle = tone.containerFill;
+    ctx.fill();
+
+    ctx.lineWidth = node.isSelected ? 1.75 : node.isHovered ? 1.4 : 1;
+    ctx.strokeStyle = node.isSelected
+      ? palette.selectionRing
+      : node.isHovered
+        ? palette.hoverRing
+        : tone.stroke;
+    ctx.stroke();
+
+    // Clean inline top-left header
+    const hdrH = Math.min(node.headerHeight, rect.height);
+    const hdrCenterY = rect.y + hdrH / 2 + 2;
+
+    ctx.fillStyle = tone.accent;
+    ctx.beginPath();
+    ctx.arc(rect.x + 14, hdrCenterY, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = tone.text;
+    ctx.font = `600 ${lod === 2 ? 14 : 12}px ${SANS_FONT}`;
+    ctx.textBaseline = "middle";
+    const titleMaxW = Math.max(40, rect.width - 84);
+    const titleStr = truncateText(ctx, node.frontier.element.title, titleMaxW);
+    ctx.fillText(titleStr, rect.x + 24, hdrCenterY);
+
+    // Whisper-quiet top-right controls (borderless by default, soft pill on hover/select)
+    if (lod <= 1) {
+      const activeFrame = node.isHovered || node.isSelected;
+      for (const act of node.actions) {
+        ctx.save();
+        if (activeFrame) {
+          roundRectPath(
+            ctx,
+            act.rect.x,
+            act.rect.y,
+            act.rect.width,
+            act.rect.height,
+            6,
+          );
+          ctx.fillStyle = palette.badgeBg;
+          ctx.fill();
+        }
+
+        ctx.globalAlpha = alpha * (activeFrame ? 0.92 : 0.42);
+        ctx.fillStyle = tone.text;
+        ctx.font = `500 13px ${MONO_FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const glyph = act.kind === "refurl" ? "−" : "⌖";
+        ctx.fillText(
+          glyph,
+          act.rect.x + act.rect.width / 2,
+          act.rect.y + act.rect.height / 2 + 0.5,
+        );
+        ctx.textAlign = "start";
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawCard(
+    ctx: CanvasRenderingContext2D,
+    palette: CanvasPalette,
+    node: DisplayNodeItem,
+    lod: LodTier,
+  ): void {
+    const el = node.frontier.element;
+    const tone = resolveTone(palette, el.style.color);
+    const { rect } = node;
+    const alpha = node.opacity * (node.isSpotlighted ? 1 : 0.14);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Light mode gets whisper-soft elevation; dark mode relies strictly on crisp hairline contrast
+    if (lod === 0 && palette.mode === "light") {
+      ctx.shadowColor = "rgba(15, 23, 42, 0.05)";
+      ctx.shadowBlur = node.isSelected ? 14 : 6;
+      ctx.shadowOffsetY = 2;
+    }
+
+    const shape = el.style.shape;
+    roundRectPath(ctx, rect.x, rect.y, rect.width, rect.height, 8);
+    ctx.fillStyle = tone.fill;
+    ctx.fill();
+
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    if (el.style.border === "dashed") {
+      ctx.setLineDash([5, 4]);
+    } else if (el.style.border === "dotted") {
+      ctx.setLineDash([2, 3]);
+    }
+    ctx.lineWidth = node.isSelected ? 1.8 : node.isHovered ? 1.4 : 1;
+    ctx.strokeStyle = node.isSelected
+      ? palette.selectionRing
+      : node.isHovered
+        ? palette.hoverRing
+        : tone.stroke;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Macro LOD 2: clean bold title only
+    if (lod === 2) {
+      ctx.fillStyle = tone.text;
+      ctx.font = `600 15px ${SANS_FONT}`;
+      ctx.textBaseline = "middle";
+      const t = truncateText(ctx, el.title, rect.width - 24);
+      ctx.fillText(t, rect.x + 14, rect.y + rect.height / 2);
+      ctx.restore();
+      return;
+    }
+
+    const hasSubline = Boolean(el.description || el.technology);
+    const titleY =
+      lod === 0 && hasSubline ? rect.y + 21 : rect.y + rect.height / 2;
+
+    // Crisp vector shape micro-glyph (or dot for default rectangle)
+    const isIconShape = shape !== "rectangle";
+    drawShapeGlyph(ctx, shape, rect.x + (isIconShape ? 18 : 15), titleY, tone.accent);
+
+    // Title
+    const titleX = rect.x + (isIconShape ? 30 : 25);
+    const rightReserve = node.mode === "collapsed" ? 56 : 14;
+    ctx.fillStyle = tone.text;
+    ctx.font = `600 13px ${SANS_FONT}`;
+    ctx.textBaseline = "middle";
+    const title = truncateText(ctx, el.title, rect.x + rect.width - rightReserve - titleX);
+    ctx.fillText(title, titleX, titleY);
+
+    // Subtle borderless unfurl count pill on collapsed cards
+    if (node.mode === "collapsed") {
+      const act = node.actions.find((a) => a.kind === "unfurl");
+      if (act) {
+        const pillH = 20;
+        const pillY = titleY - pillH / 2;
+        roundRectPath(ctx, act.rect.x, pillY, act.rect.width, pillH, 6);
+        ctx.fillStyle =
+          node.isHovered || node.isSelected
+            ? palette.badgeBgHover
+            : palette.badgeBg;
+        ctx.fill();
+
+        ctx.fillStyle =
+          node.isHovered || node.isSelected ? tone.text : palette.badgeText;
+        ctx.font = `500 10.5px ${MONO_FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(
+          `+${node.frontier.hiddenDescendantCount}`,
+          act.rect.x + act.rect.width / 2,
+          pillY + pillH / 2 + 0.5,
+        );
+        ctx.textAlign = "start";
+      }
+    }
+
+    // Single clean secondary block at LOD 0 (description preferred, else technology)
+    if (lod === 0 && hasSubline) {
+      const contentW = rect.width - 28;
+      const startY = titleY + 17;
+      ctx.textBaseline = "top";
+      ctx.fillStyle = tone.subtext;
+
+      if (el.description) {
+        ctx.font = `400 11px ${SANS_FONT}`;
+        const lines = wrapTextLines(ctx, el.description, contentW, 2);
+        let y = startY;
+        for (const line of lines) {
+          ctx.fillText(line, rect.x + 14, y);
+          y += 15;
+        }
+      } else if (el.technology) {
+        ctx.font = `400 10.5px ${MONO_FONT}`;
+        ctx.fillText(truncateText(ctx, el.technology, contentW), rect.x + 14, startY);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawEdgePath(
+    ctx: CanvasRenderingContext2D,
+    palette: CanvasPalette,
+    item: DisplayEdgeItem,
+  ): void {
+    if (item.points.length < 2) return;
+    const isActive = item.isSelected || item.isHovered;
+    const alpha = item.opacity * (item.isSpotlighted ? 1 : 0.1);
+    const strokeColor = isActive ? palette.edgeHighlight : palette.edgeStroke;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = strokeColor;
+    ctx.fillStyle = strokeColor;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Uniform stroke weight across all edges; two clean styles (solid vs crisp [5, 4] dash)
+    ctx.lineWidth = isActive ? 1.85 : 1.3;
+    if (item.edge.line === "dashed" || item.edge.line === "dotted") {
+      ctx.setLineDash([5, 4]);
+    }
+
+    drawRoundedPolyline(ctx, item.points, 8);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Subtle origin terminal port dot
+    const start = item.points[0]!;
+    ctx.beginPath();
+    ctx.arc(start.x, start.y, isActive ? 2.4 : 2.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp solid open V-chevron arrowhead (always un-dashed & flush at target border)
+    const n = item.points.length;
+    ctx.lineWidth = isActive ? 1.9 : 1.45;
+    drawOpenChevronArrow(
+      ctx,
+      item.points[n - 2]!,
+      item.points[n - 1]!,
+      isActive ? 7.2 : 6.4,
+    );
+    ctx.restore();
+  }
+
+  private drawEdgeLabel(
+    ctx: CanvasRenderingContext2D,
+    palette: CanvasPalette,
+    item: DisplayEdgeItem,
+    lod: LodTier,
+    zoom: number,
+  ): void {
+    if (item.points.length < 2) return;
+    const isActive = item.isSelected || item.isHovered;
+    const alpha = item.opacity * (item.isSpotlighted ? 1 : 0.1);
+
+    const showLabel =
+      (lod === 0 && (item.edge.primaryLabel.length > 0 || item.edge.count > 1)) ||
+      (lod === 1 && (item.edge.count > 1 || isActive)) ||
+      (lod === 2 && isActive);
+
+    if (!showLabel || zoom < 0.18) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    const isBundled = item.edge.count > 1;
+    const label = isBundled
+      ? `×${item.edge.count} ${item.edge.primaryLabel}`
+      : item.edge.primaryLabel;
+
+    ctx.font = `${isBundled || isActive ? "500" : "400"} 10.5px ${SANS_FONT}`;
+    const truncated = truncateText(ctx, label, 180);
+    const textW = ctx.measureText(truncated).width;
+
+    if (isBundled || isActive) {
+      // Pill capsule ONLY for interactive bundled edges or hovered/selected edges
+      const pillW = textW + 14;
+      const pillH = 20;
+      const px = item.labelAnchor.x - pillW / 2;
+      const py = item.labelAnchor.y - pillH / 2;
+
+      roundRectPath(ctx, px, py, pillW, pillH, 6);
+      ctx.fillStyle = palette.edgePillBg;
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = isActive ? palette.edgeHighlight : palette.edgePillBorder;
+      ctx.stroke();
+
+      ctx.fillStyle = isActive ? palette.edgeHighlight : palette.edgePillText;
+    } else {
+      // Borderless knock-out halo so text floats cleanly on the line with zero box clutter
+      const haloW = textW + 10;
+      const haloH = 16;
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.92;
+      roundRectPath(
+        ctx,
+        item.labelAnchor.x - haloW / 2,
+        item.labelAnchor.y - haloH / 2,
+        haloW,
+        haloH,
+        4,
+      );
+      ctx.fillStyle = palette.background;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = palette.edgeLabelText;
+    }
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(truncated, item.labelAnchor.x, item.labelAnchor.y + 0.5);
+    ctx.textAlign = "start";
+    ctx.restore();
+  }
+}
