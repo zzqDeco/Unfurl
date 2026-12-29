@@ -24,3 +24,13 @@ export {
   stepSpring,
   type Spring1D,
 } from "./spring.ts";
+export {
+  renderSceneToSvg,
+  type SvgExportOptions,
+} from "./svg-exporter.ts";
+export {
+  getCanvasPalette,
+  type CanvasPalette,
+  type CanvasThemeMode,
+  type SemanticTone,
+} from "./theme.ts";

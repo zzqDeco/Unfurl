@@ -1,13 +1,18 @@
 import type {
+  ArchDiffOverlay,
   ArchModel,
   AtomicRelation,
   BoundarySelfRelation,
+  DiffRollupCounts,
+  DiffStatus,
   Fqn,
   FrontierGraph,
   FrontierNode,
   FrontierNodeMode,
   LineStyle,
   ProjectedEdge,
+  TraceRole,
+  TraceSpec,
   TransitionLineage,
   UnfurlState,
 } from "@unfurl/contracts";
@@ -16,6 +21,29 @@ import {
   getStrictAncestors,
   isStrictAncestor,
 } from "./hierarchy.ts";
+import { computeAtomicTrace } from "./trace.ts";
+
+const TRACE_ROLE_PRIORITY: Readonly<Record<TraceRole, number>> = {
+  none: 0,
+  upstream: 1,
+  downstream: 1,
+  bidirectional: 2,
+  "on-path": 3,
+  target: 4,
+  origin: 5,
+};
+
+function mergeTraceRole(a: TraceRole, b: TraceRole): TraceRole {
+  if (a === "none") return b;
+  if (b === "none") return a;
+  if (
+    (a === "upstream" && b === "downstream") ||
+    (a === "downstream" && b === "upstream")
+  ) {
+    return "bidirectional";
+  }
+  return TRACE_ROLE_PRIORITY[b] > TRACE_ROLE_PRIORITY[a] ? b : a;
+}
 
 function resolveLineStyle(relations: readonly AtomicRelation[]): LineStyle {
   if (relations.length === 0) return "solid";
@@ -48,11 +76,14 @@ function resolveCommonTech(relations: readonly AtomicRelation[]): string | null 
 }
 
 /**
- * Projects the full ArchModel onto the active Frontier Cut in O(V + E).
+ * Projects the full ArchModel onto the active Frontier Cut in O(V + E),
+ * optionally applying multi-hop TraceSpec (Blast Radius / Path Trace) and
+ * ArchDiffOverlay (node/edge status & collapsed subtree change roll-up).
  */
 export function projectFrontier(
   model: ArchModel,
   state: UnfurlState,
+  diffOverlay: ArchDiffOverlay | null = null,
 ): FrontierGraph {
   const validRootScope =
     state.rootScope && model.elements[state.rootScope]
@@ -182,46 +213,224 @@ export function projectFrontier(
     bucket.relations.push(rel);
   }
 
-  // Resolve spotlight 1-hop visibility
-  const rawSpot = state.spotlightId;
-  const spotAnchor = rawSpot ? (visibleAnchor.get(rawSpot) ?? null) : null;
-  const hasSpotlight = spotAnchor !== null && draftNodes.has(spotAnchor);
+  // Resolve active TraceSpec (1-hop Spotlight, multi-hop Blast Radius, or A -> B Path Trace)
+  const activeTrace: TraceSpec | null =
+    state.trace ??
+    (state.spotlightId
+      ? { kind: "spotlight", nodeId: state.spotlightId }
+      : null);
 
   const spotlightNodes = new Set<Fqn>();
   const spotlightEdges = new Set<string>();
+  const nodeTraceRole = new Map<Fqn, TraceRole>();
+  const nodeHopDist = new Map<Fqn, number | null>();
+  const edgeTraceRole = new Map<string, TraceRole>();
 
-  if (hasSpotlight && spotAnchor) {
-    spotlightNodes.add(spotAnchor);
-    // Include ancestors inside current scope
-    let anc = draftNodes.get(spotAnchor)?.parentId ?? null;
-    while (anc !== null) {
-      spotlightNodes.add(anc);
-      anc = draftNodes.get(anc)?.parentId ?? null;
+  let hasVisibilityFilter = false;
+
+  if (activeTrace?.kind === "spotlight") {
+    const spotAnchor = visibleAnchor.get(activeTrace.nodeId) ?? null;
+    const validSpot = spotAnchor !== null && draftNodes.has(spotAnchor);
+    if (validSpot && spotAnchor) {
+      hasVisibilityFilter = true;
+      spotlightNodes.add(spotAnchor);
+      nodeTraceRole.set(spotAnchor, "origin");
+      nodeHopDist.set(spotAnchor, 0);
+
+      let anc = draftNodes.get(spotAnchor)?.parentId ?? null;
+      while (anc !== null) {
+        spotlightNodes.add(anc);
+        anc = draftNodes.get(anc)?.parentId ?? null;
+      }
+
+      const spotDescQueue: Fqn[] = [
+        ...(draftNodes.get(spotAnchor)?.childIds ?? []),
+      ];
+      const spotSubtree = new Set<Fqn>([spotAnchor]);
+      while (spotDescQueue.length > 0) {
+        const cur = spotDescQueue.shift()!;
+        spotSubtree.add(cur);
+        spotlightNodes.add(cur);
+        nodeTraceRole.set(cur, "origin");
+        nodeHopDist.set(cur, 0);
+        const children = draftNodes.get(cur)?.childIds;
+        if (children) {
+          for (const c of children) spotDescQueue.push(c);
+        }
+      }
+
+      for (const [edgeId, bucket] of edgeBuckets) {
+        if (spotSubtree.has(bucket.source) || spotSubtree.has(bucket.target)) {
+          spotlightEdges.add(edgeId);
+          edgeTraceRole.set(edgeId, "on-path");
+          spotlightNodes.add(bucket.source);
+          spotlightNodes.add(bucket.target);
+          if (!spotSubtree.has(bucket.source)) {
+            nodeTraceRole.set(bucket.source, "upstream");
+            nodeHopDist.set(bucket.source, 1);
+          }
+          if (!spotSubtree.has(bucket.target)) {
+            nodeTraceRole.set(bucket.target, "downstream");
+            nodeHopDist.set(bucket.target, 1);
+          }
+          for (const end of [bucket.source, bucket.target]) {
+            let p = draftNodes.get(end)?.parentId ?? null;
+            while (p !== null) {
+              spotlightNodes.add(p);
+              p = draftNodes.get(p)?.parentId ?? null;
+            }
+          }
+        }
+      }
     }
-    // Include visible descendants if spotAnchor is an expanded container
-    const spotDescQueue: Fqn[] = [...(draftNodes.get(spotAnchor)?.childIds ?? [])];
-    const spotSubtree = new Set<Fqn>([spotAnchor]);
-    while (spotDescQueue.length > 0) {
-      const cur = spotDescQueue.shift()!;
-      spotSubtree.add(cur);
-      spotlightNodes.add(cur);
-      const children = draftNodes.get(cur)?.childIds;
-      if (children) {
-        for (const c of children) spotDescQueue.push(c);
+  } else if (activeTrace) {
+    const atomicTrace = computeAtomicTrace(model, activeTrace);
+    if (atomicTrace.active) {
+      hasVisibilityFilter = true;
+      for (const [atomicNodeId, role] of atomicTrace.nodeRoles) {
+        const anchor = visibleAnchor.get(atomicNodeId);
+        if (!anchor || !draftNodes.has(anchor)) continue;
+        spotlightNodes.add(anchor);
+        const prevRole = nodeTraceRole.get(anchor) ?? "none";
+        nodeTraceRole.set(anchor, mergeTraceRole(prevRole, role));
+
+        const hop = atomicTrace.nodeHops.get(atomicNodeId);
+        if (hop !== undefined) {
+          const prevHop = nodeHopDist.get(anchor);
+          nodeHopDist.set(
+            anchor,
+            prevHop === undefined || prevHop === null
+              ? hop
+              : Math.min(prevHop, hop),
+          );
+        }
+
+        // Keep ancestor containers lit so frames around traced nodes remain legible
+        let anc = draftNodes.get(anchor)?.parentId ?? null;
+        while (anc !== null) {
+          spotlightNodes.add(anc);
+          anc = draftNodes.get(anc)?.parentId ?? null;
+        }
+      }
+
+      for (const [edgeId, bucket] of edgeBuckets) {
+        let role: TraceRole = "none";
+        for (const rel of bucket.relations) {
+          const relRole = atomicTrace.relationRoles.get(rel.id);
+          if (relRole) {
+            role = mergeTraceRole(role, relRole);
+          }
+        }
+        if (role !== "none") {
+          spotlightEdges.add(edgeId);
+          edgeTraceRole.set(edgeId, role);
+          spotlightNodes.add(bucket.source);
+          spotlightNodes.add(bucket.target);
+          for (const end of [bucket.source, bucket.target]) {
+            let p = draftNodes.get(end)?.parentId ?? null;
+            while (p !== null) {
+              spotlightNodes.add(p);
+              p = draftNodes.get(p)?.parentId ?? null;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Compute collapsed subtree diff roll-up counts & edge diff status when ArchDiffOverlay is active
+  const collapsedDiffRollup = new Map<
+    Fqn,
+    { added: number; removed: number; modified: number }
+  >();
+  const edgeDiffStatus = new Map<string, DiffStatus>();
+  const edgeDiffCounts = new Map<string, DiffRollupCounts | null>();
+
+  if (diffOverlay) {
+    const bumpRollup = (anchor: Fqn, status: DiffStatus): void => {
+      if (status === "unchanged") return;
+      let acc = collapsedDiffRollup.get(anchor);
+      if (!acc) {
+        acc = { added: 0, removed: 0, modified: 0 };
+        collapsedDiffRollup.set(anchor, acc);
+      }
+      acc[status] += 1;
+    };
+
+    // Roll up hidden descendant element changes onto their visible collapsed anchor
+    for (const [elId, anchor] of visibleAnchor) {
+      if (elId === anchor) continue;
+      const draft = draftNodes.get(anchor);
+      if (!draft || draft.mode !== "collapsed") continue;
+      const st = diffOverlay.nodeStatus[elId] ?? "unchanged";
+      bumpRollup(anchor, st);
+    }
+
+    // Roll up hidden internal relation changes onto their collapsed container
+    for (const rel of model.relations) {
+      const u = visibleAnchor.get(rel.source);
+      const v = visibleAnchor.get(rel.target);
+      if (u && u === v) {
+        const draft = draftNodes.get(u);
+        if (draft?.mode === "collapsed") {
+          bumpRollup(u, diffOverlay.relationStatus[rel.id] ?? "unchanged");
+        }
       }
     }
 
+    // Aggregate diff status per projected edge
     for (const [edgeId, bucket] of edgeBuckets) {
-      if (spotSubtree.has(bucket.source) || spotSubtree.has(bucket.target)) {
-        spotlightEdges.add(edgeId);
-        spotlightNodes.add(bucket.source);
-        spotlightNodes.add(bucket.target);
-        // Keep visible ancestors of connected endpoints lit so container headers remain legible
-        for (const end of [bucket.source, bucket.target]) {
-          let p = draftNodes.get(end)?.parentId ?? null;
-          while (p !== null) {
-            spotlightNodes.add(p);
-            p = draftNodes.get(p)?.parentId ?? null;
+      let added = 0;
+      let removed = 0;
+      let modified = 0;
+      for (const rel of bucket.relations) {
+        const st = diffOverlay.relationStatus[rel.id] ?? "unchanged";
+        if (st === "added") added += 1;
+        else if (st === "removed") removed += 1;
+        else if (st === "modified") modified += 1;
+      }
+      const totalChanged = added + removed + modified;
+      if (totalChanged === 0) {
+        edgeDiffStatus.set(edgeId, "unchanged");
+        edgeDiffCounts.set(edgeId, null);
+      } else if (added === bucket.relations.length) {
+        edgeDiffStatus.set(edgeId, "added");
+        edgeDiffCounts.set(edgeId, { added, removed, modified });
+      } else if (removed === bucket.relations.length) {
+        edgeDiffStatus.set(edgeId, "removed");
+        edgeDiffCounts.set(edgeId, { added, removed, modified });
+      } else {
+        edgeDiffStatus.set(edgeId, "modified");
+        edgeDiffCounts.set(edgeId, { added, removed, modified });
+      }
+    }
+
+    // Optional "Only Changes" diff filter when no explicit trace overrides visibility
+    if (state.diffOnlyChanges && !hasVisibilityFilter) {
+      hasVisibilityFilter = true;
+      for (const id of orderedNodeIds) {
+        const st = diffOverlay.nodeStatus[id] ?? "unchanged";
+        const rollup = collapsedDiffRollup.get(id);
+        if (st !== "unchanged" || rollup) {
+          spotlightNodes.add(id);
+          let anc = draftNodes.get(id)?.parentId ?? null;
+          while (anc !== null) {
+            spotlightNodes.add(anc);
+            anc = draftNodes.get(anc)?.parentId ?? null;
+          }
+        }
+      }
+      for (const [edgeId, bucket] of edgeBuckets) {
+        if ((edgeDiffStatus.get(edgeId) ?? "unchanged") !== "unchanged") {
+          spotlightEdges.add(edgeId);
+          spotlightNodes.add(bucket.source);
+          spotlightNodes.add(bucket.target);
+          for (const end of [bucket.source, bucket.target]) {
+            let anc = draftNodes.get(end)?.parentId ?? null;
+            while (anc !== null) {
+              spotlightNodes.add(anc);
+              anc = draftNodes.get(anc)?.parentId ?? null;
+            }
           }
         }
       }
@@ -232,6 +441,7 @@ export function projectFrontier(
   for (const id of orderedNodeIds) {
     const d = draftNodes.get(id)!;
     const el = model.elements[id]!;
+    const rollup = collapsedDiffRollup.get(id) ?? null;
     nodes[id] = {
       id: d.id,
       parentId: d.parentId,
@@ -240,7 +450,11 @@ export function projectFrontier(
       depth: d.depth,
       hiddenDescendantCount: d.hiddenDescendantCount,
       internalRelationCount: d.internalRelationCount,
-      isSpotlighted: !hasSpotlight || spotlightNodes.has(id),
+      isSpotlighted: !hasVisibilityFilter || spotlightNodes.has(id),
+      traceRole: nodeTraceRole.get(id) ?? "none",
+      hopDistance: nodeHopDist.get(id) ?? null,
+      diffStatus: diffOverlay ? (diffOverlay.nodeStatus[id] ?? "unchanged") : "unchanged",
+      diffCounts: rollup,
       element: el,
     };
   }
@@ -256,7 +470,10 @@ export function projectFrontier(
       line: resolveLineStyle(bucket.relations),
       count: bucket.relations.length,
       atomicRelations: bucket.relations,
-      isSpotlighted: !hasSpotlight || spotlightEdges.has(edgeId),
+      isSpotlighted: !hasVisibilityFilter || spotlightEdges.has(edgeId),
+      traceRole: edgeTraceRole.get(edgeId) ?? "none",
+      diffStatus: diffOverlay ? (edgeDiffStatus.get(edgeId) ?? "unchanged") : "unchanged",
+      diffCounts: diffOverlay ? (edgeDiffCounts.get(edgeId) ?? null) : null,
     });
   }
 

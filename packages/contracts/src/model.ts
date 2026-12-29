@@ -14,6 +14,12 @@ export type ElementShape =
 
 export type LineStyle = "solid" | "dashed" | "dotted";
 
+export interface SourceLocation {
+  readonly file: string;
+  readonly line: number;
+  readonly column?: number;
+}
+
 export interface ElementLink {
   readonly title: string | null;
   readonly url: string;
@@ -36,6 +42,7 @@ export interface ElementSpec {
   readonly tags: readonly string[];
   readonly links: readonly ElementLink[];
   readonly style: ElementStyle;
+  readonly sourceLocation?: SourceLocation;
 }
 
 export interface AtomicRelation {
@@ -46,6 +53,7 @@ export interface AtomicRelation {
   readonly technology: string | null;
   readonly kind: string | null;
   readonly line: LineStyle;
+  readonly sourceLocation?: SourceLocation;
 }
 
 export interface PresetBookmark {
