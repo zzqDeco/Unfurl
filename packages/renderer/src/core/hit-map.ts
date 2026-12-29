@@ -1,11 +1,33 @@
 import type {
-  DisplayEdgeItem,
-  DisplayNodeItem,
+  DisplayNodeAction,
+  Fqn,
+  FrontierNodeMode,
   HitTarget,
   Point,
+  ProjectedEdge,
+  Rect,
 } from "@unfurl/contracts";
 import RBush from "rbush";
 import { pointToSegmentDistanceSq } from "./polyline.ts";
+
+export interface HitNodeInput {
+  readonly id: Fqn;
+  readonly mode: FrontierNodeMode;
+  readonly depth: number;
+  readonly rect: Rect;
+  readonly opacity: number;
+  readonly isExiting: boolean;
+  readonly actions: readonly DisplayNodeAction[];
+}
+
+export interface HitEdgeInput {
+  readonly id: string;
+  readonly points: readonly Point[];
+  readonly labelAnchor: Point;
+  readonly opacity: number;
+  readonly isExiting: boolean;
+  readonly edge: Pick<ProjectedEdge, "primaryLabel" | "count">;
+}
 
 interface IndexedEntry {
   minX: number;
@@ -16,15 +38,23 @@ interface IndexedEntry {
   depth: number;
   target: HitTarget;
   edgePoints?: readonly Point[];
+  labelAnchor?: Point;
+  hasLabel?: boolean;
 }
 
 export class SpatialHitMap {
   private readonly tree = new RBush<IndexedEntry>();
+  private rebuildCount = 0;
+
+  getRebuildCount(): number {
+    return this.rebuildCount;
+  }
 
   rebuild(
-    nodes: readonly DisplayNodeItem[],
-    edges: readonly DisplayEdgeItem[],
+    nodes: readonly HitNodeInput[],
+    edges: readonly HitEdgeInput[],
   ): void {
+    this.rebuildCount += 1;
     this.tree.clear();
     const entries: IndexedEntry[] = [];
 
@@ -73,7 +103,7 @@ export class SpatialHitMap {
       }
     }
 
-    // Priority 25: edge label pills & polylines (wins over container background, yields to cards)
+    // Priority 25: edge label capsules & polylines (wins over container background, yields to cards)
     for (const edge of edges) {
       if (edge.isExiting || edge.opacity < 0.15 || edge.points.length < 2) {
         continue;
@@ -88,11 +118,18 @@ export class SpatialHitMap {
         maxX = Math.max(maxX, p.x);
         maxY = Math.max(maxY, p.y);
       }
-      // Expand envelope to include label badge around midpoint
-      minX = Math.min(minX, edge.labelAnchor.x - 56) - 10;
-      minY = Math.min(minY, edge.labelAnchor.y - 16) - 10;
-      maxX = Math.max(maxX, edge.labelAnchor.x + 56) + 10;
-      maxY = Math.max(maxY, edge.labelAnchor.y + 16) + 10;
+      const hasLabel = edge.edge.primaryLabel.length > 0 || edge.edge.count > 1;
+      if (hasLabel) {
+        minX = Math.min(minX, edge.labelAnchor.x - 56) - 10;
+        minY = Math.min(minY, edge.labelAnchor.y - 16) - 10;
+        maxX = Math.max(maxX, edge.labelAnchor.x + 56) + 10;
+        maxY = Math.max(maxY, edge.labelAnchor.y + 16) + 10;
+      } else {
+        minX -= 10;
+        minY -= 10;
+        maxX += 10;
+        maxY += 10;
+      }
 
       entries.push({
         minX,
@@ -103,6 +140,8 @@ export class SpatialHitMap {
         depth: 0,
         target: { type: "edge", edgeId: edge.id },
         edgePoints: edge.points,
+        labelAnchor: edge.labelAnchor,
+        hasLabel,
       });
     }
 
@@ -127,36 +166,26 @@ export class SpatialHitMap {
     for (const entry of candidates) {
       if (entry.target.type === "edge" && entry.edgePoints) {
         let hitEdge = false;
-        // First check label pill center hit
-        const pillW = 54 / Math.max(Math.min(zoom, 1), 0.45);
-        const pillH = 15 / Math.max(Math.min(zoom, 1), 0.45);
-        const midX = (entry.minX + entry.maxX) * 0.5;
-        const midY = (entry.minY + entry.maxY) * 0.5;
-        if (
-          Math.abs(worldX - midX) <= pillW &&
-          Math.abs(worldY - midY) <= pillH
-        ) {
-          // Check true polyline distance below too
-        }
-        for (let i = 1; i < entry.edgePoints.length; i++) {
-          const dSq = pointToSegmentDistanceSq(
-            pt,
-            entry.edgePoints[i - 1]!,
-            entry.edgePoints[i]!,
-          );
-          if (dSq <= edgeTolSq) {
+        // First check exact label capsule hit around computed labelAnchor
+        if (entry.hasLabel && entry.labelAnchor) {
+          if (
+            Math.abs(worldX - entry.labelAnchor.x) <= 52 &&
+            Math.abs(worldY - entry.labelAnchor.y) <= 14
+          ) {
             hitEdge = true;
-            break;
           }
         }
         if (!hitEdge) {
-          // Also allow clicking right on the edge midpoint pill
-          const midPt = entry.edgePoints[Math.floor(entry.edgePoints.length / 2)]!;
-          if (
-            Math.abs(worldX - midPt.x) <= 44 &&
-            Math.abs(worldY - midPt.y) <= 14
-          ) {
-            hitEdge = true;
+          for (let i = 1; i < entry.edgePoints.length; i++) {
+            const dSq = pointToSegmentDistanceSq(
+              pt,
+              entry.edgePoints[i - 1]!,
+              entry.edgePoints[i]!,
+            );
+            if (dSq <= edgeTolSq) {
+              hitEdge = true;
+              break;
+            }
           }
         }
         if (!hitEdge) continue;

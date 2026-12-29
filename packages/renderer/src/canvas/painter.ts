@@ -237,11 +237,72 @@ function drawShapeGlyph(
   ctx.restore();
 }
 
+const MAX_TEXT_CACHE_ENTRIES = 4096;
+
 export class Canvas2DPainter {
   private themeMode: CanvasThemeMode = "dark";
+  private readonly truncateCache = new Map<string, string>();
+  private readonly wrapCache = new Map<string, readonly string[]>();
+  private readonly edgeLabelCache = new Map<
+    string,
+    { readonly truncated: string; readonly width: number }
+  >();
 
   setTheme(mode: CanvasThemeMode): void {
     this.themeMode = mode;
+  }
+
+  private cachedTruncate(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    maxWidth: number,
+  ): string {
+    const widthKey = Math.floor(maxWidth);
+    const key = `${ctx.font}\0${widthKey}\0${text}`;
+    const hit = this.truncateCache.get(key);
+    if (hit !== undefined) return hit;
+    const result = truncateText(ctx, text, widthKey);
+    if (this.truncateCache.size >= MAX_TEXT_CACHE_ENTRIES) {
+      this.truncateCache.clear();
+    }
+    this.truncateCache.set(key, result);
+    return result;
+  }
+
+  private cachedWrap(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    maxWidth: number,
+    maxLines: number,
+  ): readonly string[] {
+    const widthKey = Math.floor(maxWidth);
+    const key = `${ctx.font}\0${widthKey}\0${maxLines}\0${text}`;
+    const hit = this.wrapCache.get(key);
+    if (hit !== undefined) return hit;
+    const result = wrapTextLines(ctx, text, widthKey, maxLines);
+    if (this.wrapCache.size >= MAX_TEXT_CACHE_ENTRIES) {
+      this.wrapCache.clear();
+    }
+    this.wrapCache.set(key, result);
+    return result;
+  }
+
+  private cachedEdgeLabel(
+    ctx: CanvasRenderingContext2D,
+    label: string,
+    maxWidth: number,
+  ): { readonly truncated: string; readonly width: number } {
+    const key = `${ctx.font}\0${maxWidth}\0${label}`;
+    const hit = this.edgeLabelCache.get(key);
+    if (hit !== undefined) return hit;
+    const truncated = truncateText(ctx, label, maxWidth);
+    const width = ctx.measureText(truncated).width;
+    if (this.edgeLabelCache.size >= MAX_TEXT_CACHE_ENTRIES) {
+      this.edgeLabelCache.clear();
+    }
+    const entry = { truncated, width };
+    this.edgeLabelCache.set(key, entry);
+    return entry;
   }
 
   paint(
@@ -310,20 +371,25 @@ export class Canvas2DPainter {
     vw: number,
     vh: number,
   ): void {
-    const baseStep = zoom < 0.35 ? 64 : 28;
-    const step = baseStep * zoom;
+    const baseStep = zoom < 0.25 ? 112 : zoom < 0.55 ? 56 : 28;
+    let step = baseStep * zoom;
     if (step < 11) return;
+    while ((vw / step) * (vh / step) > 9000) {
+      step *= 2;
+    }
 
     const offsetX = ((panX % step) + step) % step;
     const offsetY = ((panY % step) + step) % step;
 
     ctx.fillStyle = palette.gridDot;
     const dotSize = 1.25;
+    ctx.beginPath();
     for (let x = offsetX; x < vw; x += step) {
       for (let y = offsetY; y < vh; y += step) {
-        ctx.fillRect(x, y, dotSize, dotSize);
+        ctx.rect(x, y, dotSize, dotSize);
       }
     }
+    ctx.fill();
   }
 
   private drawContainer(
@@ -365,7 +431,7 @@ export class Canvas2DPainter {
     ctx.font = `600 ${lod === 2 ? 14 : 12}px ${SANS_FONT}`;
     ctx.textBaseline = "middle";
     const titleMaxW = Math.max(40, rect.width - 84);
-    const titleStr = truncateText(ctx, node.frontier.element.title, titleMaxW);
+    const titleStr = this.cachedTruncate(ctx, node.frontier.element.title, titleMaxW);
     ctx.fillText(titleStr, rect.x + 24, hdrCenterY);
 
     // Whisper-quiet top-right controls (borderless by default, soft pill on hover/select)
@@ -454,7 +520,7 @@ export class Canvas2DPainter {
       ctx.fillStyle = tone.text;
       ctx.font = `600 15px ${SANS_FONT}`;
       ctx.textBaseline = "middle";
-      const t = truncateText(ctx, el.title, rect.width - 24);
+      const t = this.cachedTruncate(ctx, el.title, rect.width - 24);
       ctx.fillText(t, rect.x + 14, rect.y + rect.height / 2);
       ctx.restore();
       return;
@@ -474,7 +540,11 @@ export class Canvas2DPainter {
     ctx.fillStyle = tone.text;
     ctx.font = `600 13px ${SANS_FONT}`;
     ctx.textBaseline = "middle";
-    const title = truncateText(ctx, el.title, rect.x + rect.width - rightReserve - titleX);
+    const title = this.cachedTruncate(
+      ctx,
+      el.title,
+      rect.x + rect.width - rightReserve - titleX,
+    );
     ctx.fillText(title, titleX, titleY);
 
     // Subtle borderless unfurl count pill on collapsed cards
@@ -513,7 +583,7 @@ export class Canvas2DPainter {
 
       if (el.description) {
         ctx.font = `400 11px ${SANS_FONT}`;
-        const lines = wrapTextLines(ctx, el.description, contentW, 2);
+        const lines = this.cachedWrap(ctx, el.description, contentW, 2);
         let y = startY;
         for (const line of lines) {
           ctx.fillText(line, rect.x + 14, y);
@@ -521,7 +591,11 @@ export class Canvas2DPainter {
         }
       } else if (el.technology) {
         ctx.font = `400 10.5px ${MONO_FONT}`;
-        ctx.fillText(truncateText(ctx, el.technology, contentW), rect.x + 14, startY);
+        ctx.fillText(
+          this.cachedTruncate(ctx, el.technology, contentW),
+          rect.x + 14,
+          startY,
+        );
       }
     }
 
@@ -600,8 +674,7 @@ export class Canvas2DPainter {
       : item.edge.primaryLabel;
 
     ctx.font = `${isBundled || isActive ? "500" : "400"} 10.5px ${SANS_FONT}`;
-    const truncated = truncateText(ctx, label, 180);
-    const textW = ctx.measureText(truncated).width;
+    const { truncated, width: textW } = this.cachedEdgeLabel(ctx, label, 180);
 
     if (isBundled || isActive) {
       // Pill capsule ONLY for interactive bundled edges or hovered/selected edges

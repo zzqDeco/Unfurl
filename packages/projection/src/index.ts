@@ -12,5 +12,6 @@ export {
   computeRevealNodeExpansion,
   computeSubtreeExpansion,
   diffFrontierLineage,
+  MAX_EDGE_UNFURL_CONTAINERS,
   projectFrontier,
 } from "./projector.ts";

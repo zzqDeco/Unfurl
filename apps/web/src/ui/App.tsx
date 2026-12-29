@@ -76,11 +76,24 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
     }
 
     let ws: WebSocket | null = null;
-    if (!import.meta.hot && typeof window !== "undefined") {
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectDelay = 500;
+    let hasConnectedOnce = false;
+
+    const connectWs = () => {
+      if (!active || import.meta.hot || typeof window === "undefined") return;
       try {
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-        ws = new WebSocket(`${proto}//${window.location.host}/api/ws`);
-        ws.onmessage = (event) => {
+        const socket = new WebSocket(`${proto}//${window.location.host}/api/ws`);
+        ws = socket;
+        socket.onopen = () => {
+          reconnectDelay = 500;
+          if (hasConnectedOnce && active) {
+            void fetchInitial();
+          }
+          hasConnectedOnce = true;
+        };
+        socket.onmessage = (event) => {
           try {
             const msg = JSON.parse(String(event.data)) as {
               type?: string;
@@ -94,13 +107,23 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
             // Ignore malformed messages
           }
         };
+        socket.onclose = () => {
+          if (!active) return;
+          reconnectTimer = setTimeout(() => {
+            reconnectDelay = Math.min(4000, reconnectDelay * 2);
+            connectWs();
+          }, reconnectDelay);
+        };
       } catch {
         // Ignore if WS unavailable
       }
-    }
+    };
+
+    connectWs();
 
     return () => {
       active = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
   }, [store]);

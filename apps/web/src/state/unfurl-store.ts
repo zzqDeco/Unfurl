@@ -14,7 +14,7 @@ import type {
 import {
   computeFitCamera,
   computeFocalCameraCompensation,
-} from "@unfurl/layout";
+} from "@unfurl/layout/camera";
 import {
   computeEdgeUnfurlExpansion,
   computeRevealNodeExpansion,

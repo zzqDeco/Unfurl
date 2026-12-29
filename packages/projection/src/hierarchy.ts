@@ -2,19 +2,31 @@ import type { ArchModel, ElementSpec, Fqn } from "@unfurl/contracts";
 
 /**
  * Returns strict ancestors ordered from immediate parent up to root.
+ * Cycle-safe with zero heap allocations for normal trees (depth <= 64).
  */
 export function getStrictAncestors(model: ArchModel, id: Fqn): Fqn[] {
   const ancestors: Fqn[] = [];
   let cursor = model.elements[id]?.parentId ?? null;
+  let hops = 0;
+  let visited: Set<Fqn> | null = null;
   while (cursor !== null) {
+    if (hops >= 64) {
+      visited ??= new Set<Fqn>([id, ...ancestors]);
+      if (visited.has(cursor) || hops >= 1024) {
+        break;
+      }
+      visited.add(cursor);
+    }
     ancestors.push(cursor);
     cursor = model.elements[cursor]?.parentId ?? null;
+    hops += 1;
   }
   return ancestors;
 }
 
 /**
  * Returns true iff `ancestorId` is a strict ancestor of `nodeId`.
+ * Cycle-safe with zero heap allocations for normal trees (depth <= 64).
  */
 export function isStrictAncestor(
   model: ArchModel,
@@ -22,11 +34,23 @@ export function isStrictAncestor(
   nodeId: Fqn,
 ): boolean {
   let cursor = model.elements[nodeId]?.parentId ?? null;
+  let hops = 0;
+  let visited: Set<Fqn> | null = null;
   while (cursor !== null) {
     if (cursor === ancestorId) {
       return true;
     }
+    if (hops >= 64) {
+      if (!visited) {
+        visited = new Set<Fqn>([nodeId]);
+      }
+      if (visited.has(cursor) || hops >= 1024) {
+        return false;
+      }
+      visited.add(cursor);
+    }
     cursor = model.elements[cursor]?.parentId ?? null;
+    hops += 1;
   }
   return false;
 }
@@ -39,11 +63,21 @@ export function findLowestCommonAncestor(
   if (a === b) return a;
   const ancA = new Set<Fqn>([a, ...getStrictAncestors(model, a)]);
   let cursor: Fqn | null = b;
+  let hops = 0;
+  let visited: Set<Fqn> | null = null;
   while (cursor !== null) {
     if (ancA.has(cursor)) {
       return cursor;
     }
+    if (hops >= 64) {
+      visited ??= new Set<Fqn>([b]);
+      if (visited.has(cursor) || hops >= 1024) {
+        return null;
+      }
+      visited.add(cursor);
+    }
     cursor = model.elements[cursor]?.parentId ?? null;
+    hops += 1;
   }
   return null;
 }

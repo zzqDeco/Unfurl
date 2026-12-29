@@ -1,11 +1,20 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { ArchModel } from "@unfurl/contracts";
 import { LikeC4 } from "likec4";
 import {
+  MAX_PRESET_EXPANDED_CONTAINERS,
   normalizeLikeC4Model,
   type LikeC4ComputedModelLike,
 } from "./extract.ts";
+
+const LIKEC4_CONFIG_FILES = new Set([
+  "likec4.config.json",
+  ".likec4rc",
+  "likec4.config.ts",
+  "likec4.config.mjs",
+  "likec4.config.js",
+]);
 
 export class C4LoaderError extends Error {
   readonly diagnostics: readonly string[];
@@ -51,31 +60,51 @@ export async function loadArchModelFromWorkspace(
   workspaceOrFilePath: string,
 ): Promise<ArchModel> {
   const absPath = resolve(workspaceOrFilePath);
+  if (!existsSync(absPath)) {
+    throw new C4LoaderError(
+      `Workspace or file path does not exist: '${absPath}'`,
+    );
+  }
   let targetDir = absPath;
 
   const st = statSync(absPath);
   if (st.isFile()) {
-    try {
-      const standaloneSource = readFileSync(absPath, "utf8");
-      const likec4File = await LikeC4.fromSource(standaloneSource, {
-        printErrors: false,
-        throwIfInvalid: false,
-      });
-      try {
-        const fileModel = await likec4File.computedModel();
-        const fileArch = normalizeLikeC4Model(
-          fileModel as unknown as LikeC4ComputedModelLike,
-        );
-        if (!likec4File.hasErrors() && Object.keys(fileArch.elements).length > 0) {
-          return fileArch;
-        }
-      } finally {
-        await likec4File.dispose();
+    const parentDir = dirname(absPath);
+    const siblings = readdirSync(parentDir);
+    let c4FileCount = 0;
+    let hasConfigFile = false;
+    for (const entry of siblings) {
+      if (entry.endsWith(".c4") || entry.endsWith(".likec4")) {
+        c4FileCount += 1;
+      } else if (LIKEC4_CONFIG_FILES.has(entry)) {
+        hasConfigFile = true;
       }
-    } catch {
-      // Fall back to loading the parent workspace directory for multi-file projects
     }
-    targetDir = dirname(absPath);
+
+    // Only use fast standalone fromSource when directory contains a single .c4 file and no project config
+    if (c4FileCount === 1 && !hasConfigFile) {
+      try {
+        const standaloneSource = readFileSync(absPath, "utf8");
+        const likec4File = await LikeC4.fromSource(standaloneSource, {
+          printErrors: false,
+          throwIfInvalid: false,
+        });
+        try {
+          const fileModel = await likec4File.computedModel();
+          const fileArch = normalizeLikeC4Model(
+            fileModel as unknown as LikeC4ComputedModelLike,
+          );
+          if (!likec4File.hasErrors() && Object.keys(fileArch.elements).length > 0) {
+            return fileArch;
+          }
+        } finally {
+          await likec4File.dispose();
+        }
+      } catch {
+        // Fall back to loading the parent workspace directory
+      }
+    }
+    targetDir = parentDir;
   }
 
   const likec4 = await LikeC4.fromWorkspace(targetDir, {
@@ -99,4 +128,4 @@ export async function loadArchModelFromWorkspace(
   }
 }
 
-export { normalizeLikeC4Model } from "./extract.ts";
+export { MAX_PRESET_EXPANDED_CONTAINERS, normalizeLikeC4Model };

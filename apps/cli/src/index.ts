@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, statSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import type { ArchModel } from "@unfurl/contracts";
 import { loadArchModelFromWorkspace } from "@unfurl/c4-loader";
 import chokidar from "chokidar";
@@ -126,9 +126,10 @@ async function main(): Promise<void> {
       const relPath =
         url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
       const candidate = resolve(webDistDir, relPath);
-      const safePath = candidate.startsWith(webDistDir)
-        ? candidate
-        : join(webDistDir, "index.html");
+      const safePath =
+        candidate === webDistDir || candidate.startsWith(`${webDistDir}${sep}`)
+          ? candidate
+          : join(webDistDir, "index.html");
       const finalFile = existsSync(safePath)
         ? safePath
         : join(webDistDir, "index.html");

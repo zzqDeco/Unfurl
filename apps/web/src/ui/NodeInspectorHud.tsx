@@ -17,6 +17,9 @@ export function NodeInspectorHud({ snapshot, store }: NodeInspectorHudProps) {
   const isContainer = fNode.mode === "container";
   const hasChildren = el.childIds.length > 0;
   const isSpotlightedTarget = state.spotlightId === selectedNodeId;
+  const boundaryRels = frontier.boundarySelfRelations.filter(
+    (b) => b.containerId === selectedNodeId || b.descendantId === selectedNodeId,
+  );
 
   return (
     <aside className="hud-surface inspector-card" data-testid="node-inspector">
@@ -52,6 +55,29 @@ export function NodeInspectorHud({ snapshot, store }: NodeInspectorHudProps) {
               ↗ {link.title ?? link.url}
             </a>
           ))}
+        </div>
+      )}
+
+      {boundaryRels.length > 0 && (
+        <div
+          className="inspector-links"
+          data-testid="inspector-boundary-rels"
+        >
+          <div className="popover-meta">
+            Boundary relations ({boundaryRels.length})
+          </div>
+          {boundaryRels.slice(0, 6).map((b) => {
+            const srcTitle =
+              model.elements[b.relation.source]?.title ?? b.relation.source;
+            const dstTitle =
+              model.elements[b.relation.target]?.title ?? b.relation.target;
+            return (
+              <div key={b.relation.id} className="inspector-fqn">
+                {srcTitle} → {dstTitle}
+                {b.relation.title ? ` · ${b.relation.title}` : ""}
+              </div>
+            );
+          })}
         </div>
       )}
 
