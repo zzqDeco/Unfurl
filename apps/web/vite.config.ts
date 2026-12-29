@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 import { unfurlC4Plugin } from "./vite-plugin-unfurl.ts";
 
 export default defineConfig({
+  base: "./",
   plugins: [
     react(),
     unfurlC4Plugin(resolve(__dirname, "../../examples/ecommerce-platform")),

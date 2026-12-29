@@ -1,6 +1,8 @@
 import type {
+  ArchDiffOverlay,
   ArchModel,
   CameraState,
+  DiffRollupCounts,
   FocalAnchorKind,
   Fqn,
   FrontierGraph,
@@ -8,18 +10,34 @@ import type {
   LayoutScene,
   Point,
   Rect,
+  TraceSpec,
   UnfurlState,
 } from "@unfurl/contracts";
 import type {
   CanvasThemeMode,
   KeyboardScope,
   SpatialDirection,
+  SvgExportOptions,
   UnfurlCanvasController,
 } from "@unfurl/renderer";
 import { mountUnfurl, UnfurlSession } from "@unfurl/sdk";
 
+export interface StaticWorkspaceEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly model: ArchModel;
+  readonly baseModel?: ArchModel;
+}
+
+export interface StaticBundlePayload {
+  readonly defaultWorkspaceId: string;
+  readonly workspaces: readonly StaticWorkspaceEntry[];
+}
+
 export interface UnfurlSnapshot {
   readonly model: ArchModel | null;
+  readonly diffOverlay: ArchDiffOverlay | null;
   readonly state: UnfurlState;
   readonly frontier: FrontierGraph | null;
   readonly scene: LayoutScene | null;
@@ -29,6 +47,10 @@ export interface UnfurlSnapshot {
   readonly inspectorVisible: boolean;
   readonly viewsOpen: boolean;
   readonly helpOpen: boolean;
+  readonly exportOpen: boolean;
+  readonly pathTraceOpen: boolean;
+  readonly staticWorkspaces: readonly StaticWorkspaceEntry[];
+  readonly activeWorkspaceId: string | null;
   readonly theme: CanvasThemeMode;
   readonly cmdKOpen: boolean;
   readonly loading: boolean;
@@ -48,6 +70,10 @@ export interface UnfurlTestApi {
     readonly selectedNodeId: string | null;
     readonly selectedEdgeId: string | null;
     readonly spotlightId: string | null;
+    readonly trace: TraceSpec | null;
+    readonly hasDiff: boolean;
+    readonly diffSummary: DiffRollupCounts | null;
+    readonly diffOnlyChanges: boolean;
     readonly rootScope: string | null;
     readonly inspectorVisible: boolean;
   };
@@ -56,6 +82,7 @@ export interface UnfurlTestApi {
   readonly getNodeScreenRect: (id: string) => Rect | null;
   readonly getNodeWorldRect: (id: string) => Rect | null;
   readonly getEdgeScreenMidpoint: (edgeId: string) => Point | null;
+  readonly exportSvg: (options?: SvgExportOptions) => string | null;
   readonly waitForIdle: () => Promise<void>;
   readonly mountEmbedded: (
     canvas: HTMLCanvasElement,
@@ -67,10 +94,15 @@ export interface UnfurlTestApi {
 declare global {
   interface Window {
     __UNFURL_TEST_API__?: UnfurlTestApi;
+    __UNFURL_DISABLE_WORKER__?: boolean;
+    __UNFURL_STATIC_BUNDLE__?: StaticBundlePayload;
   }
 }
 
 function createViteLayoutWorker(): Worker | null {
+  if (typeof window !== "undefined" && window.__UNFURL_DISABLE_WORKER__) {
+    return null;
+  }
   if (typeof Worker === "undefined") return null;
   return new Worker(new URL("../worker/layout.worker.ts", import.meta.url), {
     type: "module",
@@ -85,6 +117,10 @@ export class UnfurlStore {
   private viewsOpen = false;
   private helpOpen = false;
   private cmdKOpen = false;
+  private exportOpen = false;
+  private pathTraceOpen = false;
+  private staticWorkspaces: readonly StaticWorkspaceEntry[] = [];
+  private activeWorkspaceId: string | null = null;
   private snapshot: UnfurlSnapshot;
 
   constructor() {
@@ -103,6 +139,7 @@ export class UnfurlStore {
     const s = this.session.getSnapshot();
     return {
       model: s.model,
+      diffOverlay: s.diffOverlay,
       state: s.state,
       frontier: s.frontier,
       scene: s.scene,
@@ -112,6 +149,10 @@ export class UnfurlStore {
       inspectorVisible: this.inspectorVisible,
       viewsOpen: this.viewsOpen,
       helpOpen: this.helpOpen,
+      exportOpen: this.exportOpen,
+      pathTraceOpen: this.pathTraceOpen,
+      staticWorkspaces: this.staticWorkspaces,
+      activeWorkspaceId: this.activeWorkspaceId,
       theme: s.theme,
       cmdKOpen: this.cmdKOpen,
       loading: s.loading,
@@ -142,11 +183,77 @@ export class UnfurlStore {
     this.session.attachController(controller);
   }
 
+  async initStaticBundle(bundle: StaticBundlePayload): Promise<void> {
+    this.staticWorkspaces = bundle.workspaces;
+    let initialId = bundle.defaultWorkspaceId;
+    if (typeof window !== "undefined") {
+      const wsParam = new URLSearchParams(window.location.search).get("ws");
+      if (wsParam && bundle.workspaces.some((w) => w.id === wsParam)) {
+        initialId = wsParam;
+      }
+    }
+    const target =
+      bundle.workspaces.find((w) => w.id === initialId) ?? bundle.workspaces[0];
+    if (!target) {
+      this.setError("Static bundle contains zero workspaces");
+      return;
+    }
+    this.activeWorkspaceId = target.id;
+    this.emit();
+    if (target.baseModel) {
+      await this.session.loadDiffModels(target.baseModel, target.model);
+    } else {
+      await this.session.loadModel(target.model);
+    }
+  }
+
+  async switchStaticWorkspace(workspaceId: string): Promise<void> {
+    const target = this.staticWorkspaces.find((w) => w.id === workspaceId);
+    if (!target) return;
+    this.activeWorkspaceId = target.id;
+    this.viewsOpen = false;
+    this.cmdKOpen = false;
+    this.exportOpen = false;
+    this.pathTraceOpen = false;
+    if (typeof window !== "undefined" && window.location.protocol !== "file:") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("ws", target.id);
+      url.hash = "";
+      window.history.replaceState(null, "", url.toString());
+    }
+    this.emit();
+    if (target.baseModel) {
+      await this.session.loadDiffModels(target.baseModel, target.model);
+    } else {
+      await this.session.loadModel(target.model);
+    }
+  }
+
   async loadModel(
     model: ArchModel,
     warning: string | null = null,
   ): Promise<void> {
     await this.session.loadModel(model, warning);
+  }
+
+  async loadDiffModels(
+    baseModel: ArchModel,
+    headModel: ArchModel,
+    warning: string | null = null,
+  ): Promise<ArchDiffOverlay> {
+    return await this.session.loadDiffModels(baseModel, headModel, warning);
+  }
+
+  async clearDiff(): Promise<void> {
+    await this.session.clearDiff();
+  }
+
+  async setDiffOnlyChanges(onlyChanges: boolean): Promise<void> {
+    await this.session.setDiffOnlyChanges(onlyChanges);
+  }
+
+  async jumpToChangedNode(reverse = false): Promise<Fqn | null> {
+    return await this.session.jumpToChangedNode(reverse);
   }
 
   async applyHash(hash: string): Promise<void> {
@@ -228,6 +335,34 @@ export class UnfurlStore {
     await this.session.toggleSpotlight(nodeId);
   }
 
+  async cycleBlastRadius(nodeId?: Fqn | null): Promise<void> {
+    await this.session.cycleBlastRadius(nodeId);
+  }
+
+  async setBlastMaxHops(hops: number): Promise<void> {
+    await this.session.setBlastMaxHops(hops);
+  }
+
+  async applyPathTrace(
+    fromId: Fqn,
+    toId: Fqn,
+  ): Promise<{ readonly reachable: boolean; readonly nodeCount: number }> {
+    const res = await this.session.applyPathTrace(fromId, toId);
+    if (res.reachable) {
+      this.pathTraceOpen = false;
+      this.emit();
+    }
+    return res;
+  }
+
+  async clearTrace(): Promise<void> {
+    await this.session.clearTrace();
+  }
+
+  exportSvg(options?: SvgExportOptions): string | null {
+    return this.session.exportSvg(options);
+  }
+
   async setDirection(direction: LayoutDirection): Promise<void> {
     await this.session.setDirection(direction);
   }
@@ -253,30 +388,41 @@ export class UnfurlStore {
     this.session.setTheme(mode);
   }
 
+  private closeAllModals(): void {
+    this.cmdKOpen = false;
+    this.viewsOpen = false;
+    this.helpOpen = false;
+    this.exportOpen = false;
+    this.pathTraceOpen = false;
+  }
+
   setCmdKOpen(open: boolean): void {
+    if (open) this.closeAllModals();
     this.cmdKOpen = open;
-    if (open) {
-      this.viewsOpen = false;
-      this.helpOpen = false;
-    }
     this.emit();
   }
 
   setViewsOpen(open: boolean): void {
+    if (open) this.closeAllModals();
     this.viewsOpen = open;
-    if (open) {
-      this.cmdKOpen = false;
-      this.helpOpen = false;
-    }
     this.emit();
   }
 
   setHelpOpen(open: boolean): void {
+    if (open) this.closeAllModals();
     this.helpOpen = open;
-    if (open) {
-      this.cmdKOpen = false;
-      this.viewsOpen = false;
-    }
+    this.emit();
+  }
+
+  setExportOpen(open: boolean): void {
+    if (open) this.closeAllModals();
+    this.exportOpen = open;
+    this.emit();
+  }
+
+  setPathTraceOpen(open: boolean): void {
+    if (open) this.closeAllModals();
+    this.pathTraceOpen = open;
     this.emit();
   }
 
@@ -313,6 +459,10 @@ export class UnfurlStore {
           selectedNodeId: s.selectedNodeId,
           selectedEdgeId: s.selectedEdgeId,
           spotlightId: s.state.spotlightId,
+          trace: s.state.trace ?? null,
+          hasDiff: s.diffOverlay !== null,
+          diffSummary: s.diffOverlay?.summary ?? null,
+          diffOnlyChanges: Boolean(s.state.diffOnlyChanges),
           rootScope: s.state.rootScope,
           inspectorVisible: this.inspectorVisible,
         };
@@ -323,6 +473,7 @@ export class UnfurlStore {
       getNodeWorldRect: (id: string) => this.session.getNodeWorldRect(id),
       getEdgeScreenMidpoint: (edgeId: string) =>
         this.session.getEdgeScreenMidpoint(edgeId),
+      exportSvg: (options?: SvgExportOptions) => this.session.exportSvg(options),
       waitForIdle: () => this.session.waitForIdle(),
       mountEmbedded: (canvas, model, keyboardScope = "element") =>
         mountUnfurl(canvas, { model, keyboardScope }),
