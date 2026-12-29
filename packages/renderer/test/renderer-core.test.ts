@@ -10,6 +10,7 @@ import {
   DEFAULT_EDGE_SAMPLES,
   findSpatialNeighbor,
   normalizeOrthogonalPolyline,
+  renderSceneToSvg,
   resamplePolyline,
   resolveLodTier,
   retargetSpring,
@@ -436,5 +437,121 @@ describe("@unfurl/renderer headless core", () => {
       type: "node",
       nodeId: asFqn("pay"),
     });
+  });
+
+  test("renderSceneToSvg generates deterministic zero-DOM SVG with XML escaping, trace & diff badges, and themes", () => {
+    const baseScene = makeSimpleScene(true);
+    const mallNode = baseScene.nodes[asFqn("mall")]!;
+    const apiNode = baseScene.nodes[asFqn("mall.api")]!;
+    const payNode = baseScene.nodes[asFqn("pay")]!;
+    const enrichedScene: LayoutScene = {
+      ...baseScene,
+      nodes: {
+        [asFqn("mall")]: {
+          ...mallNode,
+          frontier: {
+            ...mallNode.frontier,
+            diffStatus: "modified",
+            diffCounts: { added: 1, removed: 0, modified: 2 },
+            element: {
+              ...mallNode.frontier.element,
+              title: "Commerce <Cloud> & Co.",
+            },
+          },
+        },
+        [asFqn("mall.api")]: {
+          ...apiNode,
+          frontier: {
+            ...apiNode.frontier,
+            traceRole: "on-path",
+            hopDistance: 1,
+            diffStatus: "added",
+            element: {
+              ...apiNode.frontier.element,
+              style: {
+                ...apiNode.frontier.element.style,
+                shape: "cylinder",
+              },
+            },
+          },
+        },
+        [asFqn("pay")]: {
+          ...payNode,
+          frontier: {
+            ...payNode.frontier,
+            traceRole: "downstream",
+            hopDistance: 2,
+            element: {
+              ...payNode.frontier.element,
+              style: {
+                ...payNode.frontier.element.style,
+                shape: "person",
+              },
+            },
+          },
+        },
+      },
+      edges: [
+        {
+          ...baseScene.edges[0]!,
+          edge: {
+            ...baseScene.edges[0]!.edge,
+            primaryLabel: "Charge <USD>",
+            traceRole: "on-path",
+            diffStatus: "added",
+          },
+        },
+      ],
+    };
+
+    const darkSvg = renderSceneToSvg(enrichedScene, {
+      theme: "dark",
+      title: "Architecture <Test> & Diff",
+    });
+    expect(darkSvg.startsWith("<svg ")).toBe(true);
+    expect(darkSvg.endsWith("</svg>")).toBe(true);
+    // XML escaping verified
+    expect(darkSvg).toContain("Commerce &lt;Cloud&gt; &amp; Co.");
+    expect(darkSvg).toContain("Charge &lt;USD&gt;");
+    expect(darkSvg).toContain("<title>Architecture &lt;Test&gt; &amp; Diff</title>");
+    // Dark background + diff/trace semantics
+    expect(darkSvg).toContain("#111214");
+    expect(darkSvg).toContain("#2");
+    expect(darkSvg).toContain(">+<");
+
+    // Collapsed card displays rolled-up diffCounts badge (+1 ~2)
+    const collapsedBase = makeSimpleScene(false);
+    const collapsedMall = collapsedBase.nodes[asFqn("mall")]!;
+    const collapsedSvg = renderSceneToSvg({
+      ...collapsedBase,
+      nodes: {
+        ...collapsedBase.nodes,
+        [asFqn("mall")]: {
+          ...collapsedMall,
+          frontier: {
+            ...collapsedMall.frontier,
+            diffCounts: { added: 1, removed: 0, modified: 2 },
+          },
+        },
+      },
+    });
+    expect(collapsedSvg).toContain("+1 ~2");
+
+    // Light theme switches palette cleanly
+    const lightSvg = renderSceneToSvg(enrichedScene, { theme: "light" });
+    expect(lightSvg).toContain("#F8F8F6");
+    expect(lightSvg).not.toContain("#111214");
+
+    // Empty scene produces a valid fallback SVG
+    const emptyScene: LayoutScene = {
+      direction: "RIGHT",
+      bounds: { x: 0, y: 0, width: 0, height: 0 },
+      orderedNodeIds: [],
+      nodes: {},
+      edges: [],
+    };
+    const emptySvg = renderSceneToSvg(emptyScene);
+    expect(emptySvg.startsWith("<svg ")).toBe(true);
+    expect(emptySvg.endsWith("</svg>")).toBe(true);
   });
 });

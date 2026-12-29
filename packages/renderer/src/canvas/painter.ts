@@ -1,10 +1,13 @@
 import type {
+  DiffRollupCounts,
+  DiffStatus,
   DisplayEdgeItem,
   DisplayList,
   DisplayNodeItem,
   ElementShape,
   LodTier,
   Point,
+  TraceRole,
 } from "@unfurl/contracts";
 import {
   getCanvasPalette,
@@ -12,6 +15,60 @@ import {
   type CanvasThemeMode,
   type SemanticTone,
 } from "./theme.ts";
+
+function resolveSemanticHighlight(
+  palette: CanvasPalette,
+  traceRole?: TraceRole,
+  diffStatus?: DiffStatus,
+): { readonly color: string; readonly width: number; readonly dashed: boolean } | null {
+  if (diffStatus === "added") {
+    return { color: palette.diffAdded, width: 1.75, dashed: false };
+  }
+  if (diffStatus === "removed") {
+    return { color: palette.diffRemoved, width: 1.6, dashed: true };
+  }
+  if (diffStatus === "modified") {
+    return { color: palette.diffModified, width: 1.75, dashed: false };
+  }
+  if (traceRole === "upstream") {
+    return { color: palette.traceUpstream, width: 1.8, dashed: false };
+  }
+  if (traceRole === "downstream") {
+    return { color: palette.traceDownstream, width: 1.8, dashed: false };
+  }
+  if (
+    traceRole === "origin" ||
+    traceRole === "target" ||
+    traceRole === "on-path" ||
+    traceRole === "bidirectional"
+  ) {
+    return { color: palette.tracePath, width: 1.85, dashed: false };
+  }
+  return null;
+}
+
+function formatDiffSummaryLabel(
+  status?: DiffStatus,
+  counts?: DiffRollupCounts | null,
+): { readonly text: string; readonly color: "added" | "removed" | "modified" } | null {
+  if (counts && counts.added + counts.removed + counts.modified > 0) {
+    const parts: string[] = [];
+    if (counts.added > 0) parts.push(`+${counts.added}`);
+    if (counts.modified > 0) parts.push(`~${counts.modified}`);
+    if (counts.removed > 0) parts.push(`-${counts.removed}`);
+    const color =
+      counts.added > 0 && counts.removed === 0 && counts.modified === 0
+        ? "added"
+        : counts.removed > 0 && counts.added === 0 && counts.modified === 0
+          ? "removed"
+          : "modified";
+    return { text: parts.join(" "), color };
+  }
+  if (status === "added") return { text: "+", color: "added" };
+  if (status === "removed") return { text: "−", color: "removed" };
+  if (status === "modified") return { text: "~", color: "modified" };
+  return null;
+}
 
 const SANS_FONT =
   '-apple-system, BlinkMacSystemFont, "Inter", "SF Pro Display", "PingFang SC", "Segoe UI", sans-serif';
@@ -400,7 +457,13 @@ export class Canvas2DPainter {
   ): void {
     const tone = resolveTone(palette, node.frontier.element.style.color);
     const { rect } = node;
-    const alpha = node.opacity * (node.isSpotlighted ? 1 : 0.14);
+    const removedMult = node.frontier.diffStatus === "removed" ? 0.68 : 1;
+    const alpha = node.opacity * (node.isSpotlighted ? 1 : 0.14) * removedMult;
+    const sem = resolveSemanticHighlight(
+      palette,
+      node.frontier.traceRole,
+      node.frontier.diffStatus,
+    );
 
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -410,13 +473,25 @@ export class Canvas2DPainter {
     ctx.fillStyle = tone.containerFill;
     ctx.fill();
 
-    ctx.lineWidth = node.isSelected ? 1.75 : node.isHovered ? 1.4 : 1;
+    if (sem?.dashed) {
+      ctx.setLineDash([5, 4]);
+    }
+    ctx.lineWidth = node.isSelected
+      ? 1.75
+      : sem
+        ? sem.width
+        : node.isHovered
+          ? 1.4
+          : 1;
     ctx.strokeStyle = node.isSelected
       ? palette.selectionRing
-      : node.isHovered
-        ? palette.hoverRing
-        : tone.stroke;
+      : sem
+        ? sem.color
+        : node.isHovered
+          ? palette.hoverRing
+          : tone.stroke;
     ctx.stroke();
+    ctx.setLineDash([]);
 
     // Clean inline top-left header
     const hdrH = Math.min(node.headerHeight, rect.height);
@@ -480,7 +555,13 @@ export class Canvas2DPainter {
     const el = node.frontier.element;
     const tone = resolveTone(palette, el.style.color);
     const { rect } = node;
-    const alpha = node.opacity * (node.isSpotlighted ? 1 : 0.14);
+    const removedMult = node.frontier.diffStatus === "removed" ? 0.68 : 1;
+    const alpha = node.opacity * (node.isSpotlighted ? 1 : 0.14) * removedMult;
+    const sem = resolveSemanticHighlight(
+      palette,
+      node.frontier.traceRole,
+      node.frontier.diffStatus,
+    );
 
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -501,17 +582,25 @@ export class Canvas2DPainter {
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    if (el.style.border === "dashed") {
+    if (sem?.dashed || el.style.border === "dashed") {
       ctx.setLineDash([5, 4]);
     } else if (el.style.border === "dotted") {
       ctx.setLineDash([2, 3]);
     }
-    ctx.lineWidth = node.isSelected ? 1.8 : node.isHovered ? 1.4 : 1;
+    ctx.lineWidth = node.isSelected
+      ? 1.85
+      : sem
+        ? sem.width
+        : node.isHovered
+          ? 1.4
+          : 1;
     ctx.strokeStyle = node.isSelected
       ? palette.selectionRing
-      : node.isHovered
-        ? palette.hoverRing
-        : tone.stroke;
+      : sem
+        ? sem.color
+        : node.isHovered
+          ? palette.hoverRing
+          : tone.stroke;
     ctx.stroke();
     ctx.setLineDash([]);
 
@@ -599,6 +688,55 @@ export class Canvas2DPainter {
       }
     }
 
+    // Compact bottom-right diff roll-up badge OR trace hop badge at LOD <= 1
+    if (lod <= 1) {
+      const diffLabel = formatDiffSummaryLabel(
+        node.frontier.diffStatus,
+        node.frontier.diffCounts,
+      );
+      if (diffLabel) {
+        const bColor =
+          diffLabel.color === "added"
+            ? palette.diffAdded
+            : diffLabel.color === "removed"
+              ? palette.diffRemoved
+              : palette.diffModified;
+        ctx.font = `600 9.5px ${MONO_FONT}`;
+        const bw = Math.max(18, Math.ceil(diffLabel.text.length * 6.4 + 10));
+        const bx = rect.x + rect.width - bw - 8;
+        const by = rect.y + rect.height - 20;
+        roundRectPath(ctx, bx, by, bw, 15, 4);
+        ctx.fillStyle = palette.edgePillBg;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = bColor;
+        ctx.stroke();
+        ctx.fillStyle = bColor;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(diffLabel.text, bx + bw / 2, by + 8);
+        ctx.textAlign = "start";
+      } else if (
+        node.frontier.hopDistance !== undefined &&
+        node.frontier.hopDistance !== null &&
+        node.frontier.hopDistance > 0 &&
+        sem
+      ) {
+        const hopTxt = `#${node.frontier.hopDistance}`;
+        const bx = rect.x + rect.width - 30;
+        const by = rect.y + rect.height - 20;
+        roundRectPath(ctx, bx, by, 22, 15, 4);
+        ctx.fillStyle = palette.badgeBg;
+        ctx.fill();
+        ctx.fillStyle = sem.color;
+        ctx.font = `600 9.5px ${MONO_FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(hopTxt, bx + 11, by + 8);
+        ctx.textAlign = "start";
+      }
+    }
+
     ctx.restore();
   }
 
@@ -609,8 +747,18 @@ export class Canvas2DPainter {
   ): void {
     if (item.points.length < 2) return;
     const isActive = item.isSelected || item.isHovered;
-    const alpha = item.opacity * (item.isSpotlighted ? 1 : 0.1);
-    const strokeColor = isActive ? palette.edgeHighlight : palette.edgeStroke;
+    const removedMult = item.edge.diffStatus === "removed" ? 0.68 : 1;
+    const alpha = item.opacity * (item.isSpotlighted ? 1 : 0.1) * removedMult;
+    const sem = resolveSemanticHighlight(
+      palette,
+      item.edge.traceRole,
+      item.edge.diffStatus,
+    );
+    const strokeColor = isActive
+      ? palette.edgeHighlight
+      : sem
+        ? sem.color
+        : palette.edgeStroke;
 
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -620,8 +768,12 @@ export class Canvas2DPainter {
     ctx.lineJoin = "round";
 
     // Uniform stroke weight across all edges; two clean styles (solid vs crisp [5, 4] dash)
-    ctx.lineWidth = isActive ? 1.85 : 1.3;
-    if (item.edge.line === "dashed" || item.edge.line === "dotted") {
+    ctx.lineWidth = isActive ? 1.85 : sem ? 1.65 : 1.3;
+    if (
+      sem?.dashed ||
+      item.edge.line === "dashed" ||
+      item.edge.line === "dotted"
+    ) {
       ctx.setLineDash([5, 4]);
     }
 

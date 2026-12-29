@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { asFqn, type ArchModel, type UnfurlState } from "@unfurl/contracts";
 import {
+  computeArchDiff,
+  computeAtomicTrace,
   computeEdgeUnfurlExpansion,
+  computePathUnfurlExpansion,
   computeRevealNodeExpansion,
   diffFrontierLineage,
   getStrictAncestors,
@@ -403,5 +406,165 @@ describe("@unfurl/projection", () => {
 
     expect(getStrictAncestors(cyclicModel, asFqn("a")).length).toBeGreaterThan(0);
     expect(isStrictAncestor(cyclicModel, asFqn("c"), asFqn("a"))).toBe(false);
+  });
+
+  test("computeAtomicTrace rejects false transitive paths through collapsed containers and Path Unfurl expands only real call chains", () => {
+    const baseStyle = {
+      shape: "rectangle" as const,
+      color: "primary",
+      border: "solid" as const,
+    };
+    const mk = (id: string, parentId: string | null, childIds: string[] = []) => ({
+      id: asFqn(id),
+      parentId: parentId ? asFqn(parentId) : null,
+      childIds: childIds.map(asFqn),
+      kind: childIds.length > 0 ? "system" : "service",
+      title: id,
+      technology: null,
+      description: null,
+      tags: [],
+      links: [],
+      style: baseStyle,
+    });
+
+    // A -> X.c1, X.c2 -> B (c1 and c2 are NOT connected inside X!), plus real chain A -> Y.relay -> B
+    const model: ArchModel = {
+      version: 1,
+      rootIds: [asFqn("a"), asFqn("x"), asFqn("y"), asFqn("b")],
+      elements: {
+        [asFqn("a")]: mk("a", null),
+        [asFqn("x")]: mk("x", null, ["x.c1", "x.c2"]),
+        [asFqn("x.c1")]: mk("x.c1", "x"),
+        [asFqn("x.c2")]: mk("x.c2", "x"),
+        [asFqn("y")]: mk("y", null, ["y.relay"]),
+        [asFqn("y.relay")]: mk("y.relay", "y"),
+        [asFqn("b")]: mk("b", null),
+      },
+      relations: [
+        { id: "r1", source: asFqn("a"), target: asFqn("x.c1"), title: "in", technology: null, kind: null, line: "solid" },
+        { id: "r2", source: asFqn("x.c2"), target: asFqn("b"), title: "out", technology: null, kind: null, line: "solid" },
+        { id: "r3", source: asFqn("a"), target: asFqn("y.relay"), title: "hop1", technology: null, kind: null, line: "solid" },
+        { id: "r4", source: asFqn("y.relay"), target: asFqn("b"), title: "hop2", technology: null, kind: null, line: "solid" },
+      ],
+      presets: [],
+    };
+
+    const trace = computeAtomicTrace(model, {
+      kind: "path",
+      fromId: asFqn("a"),
+      toId: asFqn("b"),
+    });
+    expect(trace.pathFound).toBe(true);
+    expect(trace.nodeRoles.has(asFqn("y.relay"))).toBe(true);
+    // False transitive branch through X must NOT be included!
+    expect(trace.nodeRoles.has(asFqn("x.c1"))).toBe(false);
+    expect(trace.nodeRoles.has(asFqn("x.c2"))).toBe(false);
+
+    const pathExpanded = computePathUnfurlExpansion(
+      model,
+      new Set(),
+      asFqn("a"),
+      asFqn("b"),
+    );
+    expect(pathExpanded.has(asFqn("y"))).toBe(true);
+    expect(pathExpanded.has(asFqn("x"))).toBe(false);
+
+    // Multi-hop upstream blast radius from B reaches y.relay (1 hop), x.c2 (1 hop), and a (2 hops)
+    const blast = projectFrontier(model, {
+      expandedIds: new Set([asFqn("y")]),
+      rootScope: null,
+      spotlightId: null,
+      trace: {
+        kind: "blast-radius",
+        nodeId: asFqn("b"),
+        direction: "upstream",
+        maxHops: 2,
+      },
+      direction: "RIGHT",
+    });
+    expect(blast.nodes[asFqn("b")]?.traceRole).toBe("origin");
+    expect(blast.nodes[asFqn("y.relay")]?.traceRole).toBe("upstream");
+    expect(blast.nodes[asFqn("y.relay")]?.hopDistance).toBe(1);
+    expect(blast.nodes[asFqn("a")]?.traceRole).toBe("upstream");
+    expect(blast.nodes[asFqn("a")]?.hopDistance).toBe(2);
+  });
+
+  test("computeArchDiff synthesizes removed ghost nodes/edges, detects field edits, and rolls up diffCounts onto collapsed parents", () => {
+    const base = buildFixtureModel();
+    const headElements = { ...base.elements };
+    // Modify mall.order.db technology & title
+    headElements[asFqn("mall.order.db")] = {
+      ...base.elements[asFqn("mall.order.db")]!,
+      title: "Orders Aurora DB",
+      technology: "Aurora PostgreSQL",
+    };
+    // Remove pay.webhook
+    delete headElements[asFqn("pay.webhook")];
+    headElements[asFqn("pay")] = {
+      ...base.elements[asFqn("pay")]!,
+      childIds: [asFqn("pay.api")],
+    };
+    // Add pay.ledger
+    headElements[asFqn("pay.ledger")] = {
+      id: asFqn("pay.ledger"),
+      parentId: asFqn("pay"),
+      childIds: [],
+      kind: "database",
+      title: "Settlement Ledger",
+      technology: "PostgreSQL",
+      description: null,
+      tags: [],
+      links: [],
+      style: { shape: "cylinder", color: "amber", border: "solid" },
+    };
+    headElements[asFqn("pay")] = {
+      ...headElements[asFqn("pay")]!,
+      childIds: [asFqn("pay.api"), asFqn("pay.ledger")],
+    };
+
+    const head: ArchModel = {
+      ...base,
+      elements: headElements,
+      relations: [
+        ...base.relations.filter((r) => r.id !== "r6"),
+        {
+          id: "r_new",
+          source: asFqn("pay.api"),
+          target: asFqn("pay.ledger"),
+          title: "Append entry",
+          technology: "SQL",
+          kind: null,
+          line: "solid",
+        },
+      ],
+    };
+
+    const { mergedModel, diff } = computeArchDiff(base, head);
+    expect(diff.nodeStatus[asFqn("pay.ledger")]).toBe("added");
+    expect(diff.nodeStatus[asFqn("pay.webhook")]).toBe("removed");
+    expect(diff.nodeStatus[asFqn("mall.order.db")]).toBe("modified");
+    expect(diff.nodeFieldChanges[asFqn("mall.order.db")]?.length).toBe(2);
+    // Ghost removed element is synthesized back into mergedModel
+    expect(mergedModel.elements[asFqn("pay.webhook")]).toBeDefined();
+    expect(mergedModel.elements[asFqn("pay")]?.childIds).toContain(asFqn("pay.webhook"));
+
+    // Collapsed top-level 'mall' & 'pay' roll up hidden descendant changes!
+    const collapsed = projectFrontier(
+      mergedModel,
+      {
+        expandedIds: new Set(),
+        rootScope: null,
+        spotlightId: null,
+        diffOnlyChanges: true,
+        direction: "RIGHT",
+      },
+      diff,
+    );
+    expect(collapsed.nodes[asFqn("mall")]?.diffCounts?.modified).toBe(1);
+    expect(collapsed.nodes[asFqn("pay")]?.diffCounts?.added).toBeGreaterThanOrEqual(1);
+    expect(collapsed.nodes[asFqn("pay")]?.diffCounts?.removed).toBeGreaterThanOrEqual(1);
+    // Unchanged 'user' is dimmed under diffOnlyChanges
+    expect(collapsed.nodes[asFqn("user")]?.isSpotlighted).toBe(false);
+    expect(collapsed.nodes[asFqn("pay")]?.isSpotlighted).toBe(true);
   });
 });
