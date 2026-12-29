@@ -1,0 +1,372 @@
+import { describe, expect, test } from "bun:test";
+import {
+  asFqn,
+  type LayoutScene,
+  type TransitionLineage,
+} from "@unfurl/contracts";
+import {
+  computeEdgeLabelAnchor,
+  createSpring,
+  DEFAULT_EDGE_SAMPLES,
+  findSpatialNeighbor,
+  normalizeOrthogonalPolyline,
+  resamplePolyline,
+  resolveLodTier,
+  retargetSpring,
+  SceneAnimator,
+  stepSpring,
+} from "../src/core/index.ts";
+
+function makeSimpleScene(
+  mallExpanded: boolean,
+): LayoutScene {
+  const baseEl = {
+    parentId: null,
+    childIds: [asFqn("mall.api")],
+    kind: "system",
+    title: "Commerce Cloud",
+    technology: null,
+    description: null,
+    tags: [],
+    links: [],
+    style: { shape: "rectangle" as const, color: "primary", border: "solid" as const },
+  };
+  const payEl = {
+    ...baseEl,
+    id: asFqn("pay"),
+    childIds: [],
+    title: "Payment",
+  };
+  const apiEl = {
+    ...baseEl,
+    id: asFqn("mall.api"),
+    parentId: asFqn("mall"),
+    childIds: [],
+    title: "Order API",
+  };
+  const rel = {
+    id: "r1",
+    source: asFqn("mall.api"),
+    target: asFqn("pay"),
+    title: "Charge",
+    technology: "HTTPS",
+    kind: null,
+    line: "solid" as const,
+  };
+
+  if (!mallExpanded) {
+    return {
+      direction: "RIGHT",
+      bounds: { x: 0, y: 0, width: 600, height: 120 },
+      orderedNodeIds: [asFqn("mall"), asFqn("pay")],
+      nodes: {
+        [asFqn("mall")]: {
+          id: asFqn("mall"),
+          parentId: null,
+          mode: "collapsed",
+          depth: 0,
+          worldRect: { x: 20, y: 20, width: 220, height: 96 },
+          localRect: { x: 20, y: 20, width: 220, height: 96 },
+          headerHeight: 0,
+          frontier: {
+            id: asFqn("mall"),
+            parentId: null,
+            childIds: [],
+            mode: "collapsed",
+            depth: 0,
+            hiddenDescendantCount: 1,
+            internalRelationCount: 0,
+            isSpotlighted: true,
+            element: { ...baseEl, id: asFqn("mall") },
+          },
+        },
+        [asFqn("pay")]: {
+          id: asFqn("pay"),
+          parentId: null,
+          mode: "leaf",
+          depth: 0,
+          worldRect: { x: 360, y: 20, width: 220, height: 96 },
+          localRect: { x: 360, y: 20, width: 220, height: 96 },
+          headerHeight: 0,
+          frontier: {
+            id: asFqn("pay"),
+            parentId: null,
+            childIds: [],
+            mode: "leaf",
+            depth: 0,
+            hiddenDescendantCount: 0,
+            internalRelationCount: 0,
+            isSpotlighted: true,
+            element: payEl,
+          },
+        },
+      },
+      edges: [
+        {
+          id: "edge:mall->pay",
+          source: asFqn("mall"),
+          target: asFqn("pay"),
+          points: [
+            { x: 240, y: 68 },
+            { x: 360, y: 68 },
+          ],
+          edge: {
+            id: "edge:mall->pay",
+            source: asFqn("mall"),
+            target: asFqn("pay"),
+            primaryLabel: "Charge",
+            technology: "HTTPS",
+            line: "solid",
+            count: 1,
+            atomicRelations: [rel],
+            isSpotlighted: true,
+          },
+        },
+      ],
+    };
+  }
+
+  return {
+    direction: "RIGHT",
+    bounds: { x: 0, y: 0, width: 760, height: 220 },
+    orderedNodeIds: [asFqn("mall"), asFqn("mall.api"), asFqn("pay")],
+    nodes: {
+      [asFqn("mall")]: {
+        id: asFqn("mall"),
+        parentId: null,
+        mode: "container",
+        depth: 0,
+        worldRect: { x: 20, y: 20, width: 320, height: 180 },
+        localRect: { x: 20, y: 20, width: 320, height: 180 },
+        headerHeight: 36,
+        frontier: {
+          id: asFqn("mall"),
+          parentId: null,
+          childIds: [asFqn("mall.api")],
+          mode: "container",
+          depth: 0,
+          hiddenDescendantCount: 0,
+          internalRelationCount: 0,
+          isSpotlighted: true,
+          element: { ...baseEl, id: asFqn("mall") },
+        },
+      },
+      [asFqn("mall.api")]: {
+        id: asFqn("mall.api"),
+        parentId: asFqn("mall"),
+        mode: "leaf",
+        depth: 1,
+        worldRect: { x: 50, y: 74, width: 220, height: 96 },
+        localRect: { x: 30, y: 54, width: 220, height: 96 },
+        headerHeight: 0,
+        frontier: {
+          id: asFqn("mall.api"),
+          parentId: asFqn("mall"),
+          childIds: [],
+          mode: "leaf",
+          depth: 1,
+          hiddenDescendantCount: 0,
+          internalRelationCount: 0,
+          isSpotlighted: true,
+          element: apiEl,
+        },
+      },
+      [asFqn("pay")]: {
+        id: asFqn("pay"),
+        parentId: null,
+        mode: "leaf",
+        depth: 0,
+        worldRect: { x: 460, y: 60, width: 220, height: 96 },
+        localRect: { x: 460, y: 60, width: 220, height: 96 },
+        headerHeight: 0,
+        frontier: {
+          id: asFqn("pay"),
+          parentId: null,
+          childIds: [],
+          mode: "leaf",
+          depth: 0,
+          hiddenDescendantCount: 0,
+          internalRelationCount: 0,
+          isSpotlighted: true,
+          element: payEl,
+        },
+      },
+    },
+    edges: [
+      {
+        id: "edge:mall.api->pay",
+        source: asFqn("mall.api"),
+        target: asFqn("pay"),
+        points: [
+          { x: 270, y: 122 },
+          { x: 380, y: 122 },
+          { x: 380, y: 108 },
+          { x: 460, y: 108 },
+        ],
+        edge: {
+          id: "edge:mall.api->pay",
+          source: asFqn("mall.api"),
+          target: asFqn("pay"),
+          primaryLabel: "Charge",
+          technology: "HTTPS",
+          line: "solid",
+          count: 1,
+          atomicRelations: [rel],
+          isSpotlighted: true,
+        },
+      },
+    ],
+  };
+}
+
+describe("@unfurl/renderer headless core", () => {
+  test("critically damped spring preserves velocity when retargeted mid-flight and settles", () => {
+    const s = createSpring(0, 100);
+    stepSpring(s, 26, 0.04);
+    expect(s.pos).toBeGreaterThan(20);
+    expect(s.vel).toBeGreaterThan(0);
+
+    const midVel = s.vel;
+    retargetSpring(s, 0);
+    expect(s.vel).toBe(midVel);
+
+    let active = true;
+    for (let i = 0; i < 60 && active; i++) {
+      active = stepSpring(s, 26, 1 / 60);
+    }
+    expect(active).toBe(false);
+    expect(s.pos).toBe(0);
+  });
+
+  test("resamplePolyline produces exact equidistant sample count and LOD resolves 3 tiers", () => {
+    const pts = resamplePolyline([
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ]);
+    expect(pts.length).toBe(DEFAULT_EDGE_SAMPLES);
+    expect(pts[0]).toEqual({ x: 0, y: 0 });
+    expect(pts[pts.length - 1]).toEqual({ x: 100, y: 100 });
+
+    expect(resolveLodTier(0.8)).toBe(0);
+    expect(resolveLodTier(0.4)).toBe(1);
+    expect(resolveLodTier(0.15)).toBe(2);
+  });
+
+  test("SceneAnimator interpolates node morph, edge unzip, and SpatialHitMap prioritizes actions > cards > edges > containers", () => {
+    const animator = new SceneAnimator();
+    const s0 = makeSimpleScene(false);
+    const s1 = makeSimpleScene(true);
+
+    const emptyLineage: TransitionLineage = {
+      enteredFrom: new Map(),
+      exitedInto: new Map(),
+      edgeSplitFrom: new Map(),
+      edgeMergedInto: new Map(),
+    };
+    animator.transitionTo(s0, emptyLineage, { panX: 0, panY: 0, zoom: 1 });
+
+    // Check hit priority on collapsed unfurl badge
+    const f0 = animator.buildFrame(1000, 600, {
+      hoveredNodeId: null,
+      hoveredEdgeId: null,
+      selectedNodeId: null,
+      selectedEdgeId: null,
+    });
+    const badgeHit = f0.hitMap.pick(220, 36, 1);
+    expect(badgeHit).toEqual({
+      type: "node-action",
+      action: "unfurl",
+      nodeId: asFqn("mall"),
+    });
+
+    // Unfurl with lineage: edge:mall.api->pay unzips from edge:mall->pay
+    const lineage: TransitionLineage = {
+      enteredFrom: new Map([[asFqn("mall.api"), asFqn("mall")]]),
+      exitedInto: new Map(),
+      edgeSplitFrom: new Map([["edge:mall.api->pay", "edge:mall->pay"]]),
+      edgeMergedInto: new Map(),
+    };
+    animator.transitionTo(s1, lineage);
+
+    // Mid-flight frame (~50ms): new edge has started moving from y=68 toward y=122
+    animator.step(0.05);
+    const mid = animator.buildFrame(1000, 600, {
+      hoveredNodeId: null,
+      hoveredEdgeId: null,
+      selectedNodeId: null,
+      selectedEdgeId: null,
+    });
+    const midEdge = mid.displayList.edges.find((e) => e.id === "edge:mall.api->pay");
+    expect(midEdge).toBeDefined();
+    expect(midEdge!.points[0]!.y).toBeGreaterThan(68);
+    expect(midEdge!.points[0]!.y).toBeLessThan(122);
+
+    // Step until settled
+    for (let i = 0; i < 60; i++) {
+      if (!animator.step(1 / 60)) break;
+    }
+    const settled = animator.buildFrame(1000, 600, {
+      hoveredNodeId: null,
+      hoveredEdgeId: null,
+      selectedNodeId: null,
+      selectedEdgeId: null,
+    });
+
+    // Inner card beats outer container body
+    expect(settled.hitMap.pick(120, 110, 1)).toEqual({
+      type: "node",
+      nodeId: asFqn("mall.api"),
+    });
+    // Container header refurl button beats container body
+    expect(settled.hitMap.pick(320, 36, 1)).toEqual({
+      type: "node-action",
+      action: "refurl",
+      nodeId: asFqn("mall"),
+    });
+    // Empty space inside container hits container
+    expect(settled.hitMap.pick(30, 180, 1)).toEqual({
+      type: "container",
+      nodeId: asFqn("mall"),
+    });
+    // Edge segment hits edge
+    expect(settled.hitMap.pick(380, 115, 1)).toEqual({
+      type: "edge",
+      edgeId: "edge:mall.api->pay",
+    });
+
+    // Settled orthogonal edge preserves exact 90-degree bend vertices with zero diagonal beveling
+    const settledEdge = settled.displayList.edges.find(
+      (e) => e.id === "edge:mall.api->pay",
+    );
+    expect(settledEdge?.points).toEqual([
+      { x: 270, y: 122 },
+      { x: 380, y: 122 },
+      { x: 380, y: 108 },
+      { x: 460, y: 108 },
+    ]);
+
+    // Label anchor picks straight segment midpoint rather than a corner vertex
+    const normalized = normalizeOrthogonalPolyline([
+      { x: 0, y: 0 },
+      { x: 100, y: 0.4 },
+      { x: 100.3, y: 120 },
+      { x: 112, y: 120 },
+    ]);
+    const anchor = computeEdgeLabelAnchor(normalized);
+    expect(anchor).not.toEqual({ x: 100, y: 0 });
+    expect(anchor).toEqual({ x: 100, y: 60 });
+  });
+
+  test("findSpatialNeighbor navigates left/right and steps from container header into children", () => {
+    const s0 = makeSimpleScene(false);
+    expect(findSpatialNeighbor(s0, null, "RIGHT")).toBeDefined();
+    expect(findSpatialNeighbor(s0, asFqn("mall"), "RIGHT")).toBe(asFqn("pay"));
+    expect(findSpatialNeighbor(s0, asFqn("pay"), "LEFT")).toBe(asFqn("mall"));
+
+    const s1 = makeSimpleScene(true);
+    // Container header anchor (52, 38) -> DOWN/RIGHT steps directly onto inner child mall.api (center 160, 122)
+    expect(findSpatialNeighbor(s1, asFqn("mall"), "DOWN")).toBe(asFqn("mall.api"));
+    expect(findSpatialNeighbor(s1, asFqn("mall.api"), "RIGHT")).toBe(asFqn("pay"));
+  });
+});

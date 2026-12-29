@@ -94,7 +94,6 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
 
   test("packages/c4-loader imports only @unfurl/contracts, likec4, node:*, or relative modules", () => {
     const dir = join(REPO_ROOT, "packages/c4-loader/src");
-    if (!existsSync(dir)) return;
     const files = collectSourceFiles(dir);
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
@@ -115,7 +114,6 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
 
   test("packages/projection imports only @unfurl/contracts or relative modules", () => {
     const dir = join(REPO_ROOT, "packages/projection/src");
-    if (!existsSync(dir)) return;
     const files = collectSourceFiles(dir);
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
@@ -131,7 +129,6 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
 
   test("packages/layout imports only @unfurl/contracts, elkjs, or relative modules", () => {
     const dir = join(REPO_ROOT, "packages/layout/src");
-    if (!existsSync(dir)) return;
     const files = collectSourceFiles(dir);
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
@@ -151,7 +148,6 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
 
   test("packages/renderer/src/core is strictly headless (zero DOM, React, likec4, or canvas imports)", () => {
     const dir = join(REPO_ROOT, "packages/renderer/src/core");
-    if (!existsSync(dir)) return;
     const files = collectSourceFiles(dir);
     expect(files.length).toBeGreaterThan(0);
     const forbiddenDomGlobals = new Set([
@@ -185,7 +181,6 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
 
   test("packages/renderer/src/canvas never imports react, likec4, or node:*", () => {
     const dir = join(REPO_ROOT, "packages/renderer/src/canvas");
-    if (!existsSync(dir)) return;
     const files = collectSourceFiles(dir);
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
@@ -206,7 +201,6 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
 
   test("apps/web/src never imports c4-loader, likec4, chokidar, node:*, or bun:*", () => {
     const dir = join(REPO_ROOT, "apps/web/src");
-    if (!existsSync(dir)) return;
     const files = collectSourceFiles(dir);
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
@@ -229,7 +223,6 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
 
   test("apps/cli/src never imports react or @unfurl/web", () => {
     const dir = join(REPO_ROOT, "apps/cli/src");
-    if (!existsSync(dir)) return;
     const files = collectSourceFiles(dir);
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {

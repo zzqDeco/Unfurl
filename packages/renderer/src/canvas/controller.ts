@@ -1,0 +1,571 @@
+import type {
+  CameraState,
+  Fqn,
+  HitTarget,
+  LayoutScene,
+  Point,
+  Rect,
+  TransitionLineage,
+} from "@unfurl/contracts";
+import { SceneAnimator, type InteractionOverlayState } from "../core/animator.ts";
+import type { SpatialDirection } from "../core/spatial-nav.ts";
+import { Canvas2DPainter } from "./painter.ts";
+import type { CanvasThemeMode } from "./theme.ts";
+
+export interface CanvasControllerCallbacks {
+  readonly onSelectNode: (nodeId: Fqn | null) => void;
+  readonly onSelectEdge: (edgeId: string | null, anchorScreen: Point | null) => void;
+  readonly onUnfurlNode: (nodeId: Fqn, anchorKind: "center" | "top-left") => void;
+  readonly onUnfurlSubtree: (nodeId: Fqn) => void;
+  readonly onEnterScope: (nodeId: Fqn) => void;
+  readonly onHoverChange?: (target: HitTarget | null) => void;
+  readonly onCameraChange?: (camera: CameraState) => void;
+}
+
+const MIN_ZOOM = 0.08;
+const MAX_ZOOM = 2.8;
+const PAN_SPEED_PX_PER_SEC = 680;
+const PAN_TURBO_SPEED_PX_PER_SEC = 1450;
+
+function isTypingOrModalTarget(target: EventTarget | null): boolean {
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  ) {
+    return true;
+  }
+  if (typeof document !== "undefined") {
+    if (
+      document.querySelector(
+        '[data-testid="cmd-k-modal"], [data-testid="views-menu"], [data-testid="shortcut-modal"]',
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mapEventToPanDir(e: KeyboardEvent): SpatialDirection | null {
+  if (e.metaKey || e.ctrlKey || e.altKey) return null;
+  if (e.key === "ArrowLeft") return "LEFT";
+  if (e.key === "ArrowRight") return "RIGHT";
+  if (e.key === "ArrowUp") return "UP";
+  if (e.key === "ArrowDown") return "DOWN";
+
+  // Shift + H/J/K/L pans canvas smoothly from Vim home row
+  if (e.shiftKey) {
+    if (e.code === "KeyH") return "LEFT";
+    if (e.code === "KeyL") return "RIGHT";
+    if (e.code === "KeyK") return "UP";
+    if (e.code === "KeyJ") return "DOWN";
+  }
+  return null;
+}
+
+export class UnfurlCanvasController {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly animator = new SceneAnimator();
+  private readonly painter = new Canvas2DPainter();
+  private readonly callbacks: CanvasControllerCallbacks;
+
+  private rafId: number | null = null;
+  private lastTimestamp = 0;
+  private viewportWidth = 1;
+  private viewportHeight = 1;
+  private dpr = 1;
+
+  private hoveredTarget: HitTarget | null = null;
+  private selectedNodeId: Fqn | null = null;
+  private selectedEdgeId: string | null = null;
+
+  private isPanning = false;
+  private panOverride = false;
+  private dragMoved = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  private spaceHeld = false;
+  private shiftHeld = false;
+  private readonly heldPanDirs = new Set<SpatialDirection>();
+
+  private resizeObserver: ResizeObserver | null = null;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    callbacks: CanvasControllerCallbacks,
+  ) {
+    this.canvas = canvas;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      throw new Error("Failed to acquire 2D rendering context for Unfurl canvas");
+    }
+    this.ctx = context;
+    this.callbacks = callbacks;
+
+    this.handleResize();
+    this.bindEvents();
+  }
+
+  getCamera(): CameraState {
+    return this.animator.getCamera();
+  }
+
+  getViewportSize(): { readonly width: number; readonly height: number } {
+    return { width: this.viewportWidth, height: this.viewportHeight };
+  }
+
+  setTheme(mode: CanvasThemeMode): void {
+    this.painter.setTheme(mode);
+    this.wake();
+  }
+
+  setSelection(nodeId: Fqn | null, edgeId: string | null): void {
+    this.selectedNodeId = nodeId;
+    this.selectedEdgeId = edgeId;
+    this.wake();
+  }
+
+  applyScene(
+    nextScene: LayoutScene,
+    lineage: TransitionLineage,
+    nextCameraTarget?: CameraState,
+  ): void {
+    this.animator.transitionTo(nextScene, lineage, nextCameraTarget);
+    this.wake();
+  }
+
+  animateCameraTo(camera: CameraState): void {
+    this.animator.animateCameraTo(camera);
+    this.wake();
+  }
+
+  zoomAtScreenPoint(
+    factor: number,
+    screenX = this.viewportWidth * 0.5,
+    screenY = this.viewportHeight * 0.5,
+  ): void {
+    const cam = this.animator.getTargetCamera();
+    const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, cam.zoom * factor));
+    const worldX = (screenX - cam.panX) / cam.zoom;
+    const worldY = (screenY - cam.panY) / cam.zoom;
+    this.animator.animateCameraTo({
+      panX: screenX - worldX * nextZoom,
+      panY: screenY - worldY * nextZoom,
+      zoom: nextZoom,
+    });
+    this.wake();
+  }
+
+  resetZoom(
+    screenX = this.viewportWidth * 0.5,
+    screenY = this.viewportHeight * 0.5,
+  ): void {
+    const cam = this.animator.getTargetCamera();
+    const worldX = (screenX - cam.panX) / cam.zoom;
+    const worldY = (screenY - cam.panY) / cam.zoom;
+    this.animator.animateCameraTo({
+      panX: screenX - worldX,
+      panY: screenY - worldY,
+      zoom: 1,
+    });
+    this.wake();
+  }
+
+  ensureWorldRectVisible(worldRect: Rect, margin = 76): void {
+    const cam = this.animator.getTargetCamera();
+    const z = cam.zoom;
+    let panX = cam.panX;
+    let panY = cam.panY;
+
+    const left = worldRect.x * z + panX;
+    const right = (worldRect.x + worldRect.width) * z + panX;
+    const top = worldRect.y * z + panY;
+    const bottom = (worldRect.y + worldRect.height) * z + panY;
+
+    const vw = this.viewportWidth;
+    const vh = this.viewportHeight;
+
+    if (right - left > vw - margin * 2) {
+      panX = vw * 0.5 - (worldRect.x + worldRect.width * 0.5) * z;
+    } else if (left < margin) {
+      panX += margin - left;
+    } else if (right > vw - margin) {
+      panX -= right - (vw - margin);
+    }
+
+    if (bottom - top > vh - margin * 2) {
+      panY = vh * 0.5 - (worldRect.y + worldRect.height * 0.5) * z;
+    } else if (top < margin) {
+      panY += margin - top;
+    } else if (bottom > vh - margin) {
+      panY -= bottom - (vh - margin);
+    }
+
+    if (Math.abs(panX - cam.panX) > 0.5 || Math.abs(panY - cam.panY) > 0.5) {
+      this.animator.animateCameraTo({ panX, panY, zoom: z });
+      this.wake();
+    }
+  }
+
+  getNodeScreenRect(id: Fqn): Rect | null {
+    return this.animator.getNodeScreenRect(id);
+  }
+
+  getEdgeScreenMidpoint(edgeId: string): Point | null {
+    return this.animator.getEdgeScreenMidpoint(edgeId);
+  }
+
+  private getInteractionOverlay(): InteractionOverlayState {
+    const hoveredNodeId =
+      this.hoveredTarget &&
+      (this.hoveredTarget.type === "node" ||
+        this.hoveredTarget.type === "container" ||
+        this.hoveredTarget.type === "node-action")
+        ? this.hoveredTarget.nodeId
+        : null;
+    const hoveredEdgeId =
+      this.hoveredTarget?.type === "edge" ? this.hoveredTarget.edgeId : null;
+    return {
+      hoveredNodeId,
+      hoveredEdgeId,
+      selectedNodeId: this.selectedNodeId,
+      selectedEdgeId: this.selectedEdgeId,
+    };
+  }
+
+  private screenToWorld(screenX: number, screenY: number): Point {
+    const cam = this.animator.getCamera();
+    return {
+      x: (screenX - cam.panX) / cam.zoom,
+      y: (screenY - cam.panY) / cam.zoom,
+    };
+  }
+
+  private pickAtClient(clientX: number, clientY: number): HitTarget | null {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const world = this.screenToWorld(sx, sy);
+    return this.animator
+      .getHitMap()
+      .pick(world.x, world.y, this.animator.getCamera().zoom);
+  }
+
+  private updateCursor(): void {
+    if (this.isPanning && (this.dragMoved || this.panOverride)) {
+      this.canvas.style.cursor = "grabbing";
+    } else if (this.spaceHeld) {
+      this.canvas.style.cursor = "grab";
+    } else {
+      this.canvas.style.cursor = this.hoveredTarget ? "pointer" : "grab";
+    }
+  }
+
+  private wake(): void {
+    if (this.rafId !== null) return;
+    this.lastTimestamp = performance.now();
+    this.rafId = requestAnimationFrame(this.onFrame);
+  }
+
+  private readonly onFrame = (now: number): void => {
+    this.rafId = null;
+    const dt = Math.min(0.05, Math.max(0, (now - this.lastTimestamp) / 1000));
+    this.lastTimestamp = now;
+
+    if (this.heldPanDirs.size > 0 && dt > 0) {
+      let vx = 0;
+      let vy = 0;
+      if (this.heldPanDirs.has("LEFT")) vx += 1;
+      if (this.heldPanDirs.has("RIGHT")) vx -= 1;
+      if (this.heldPanDirs.has("UP")) vy += 1;
+      if (this.heldPanDirs.has("DOWN")) vy -= 1;
+      if (vx !== 0 && vy !== 0) {
+        vx *= Math.SQRT1_2;
+        vy *= Math.SQRT1_2;
+      }
+      const speed = this.shiftHeld
+        ? PAN_TURBO_SPEED_PX_PER_SEC
+        : PAN_SPEED_PX_PER_SEC;
+      const cam = this.animator.getCamera();
+      this.animator.setCameraImmediate({
+        panX: cam.panX + vx * speed * dt,
+        panY: cam.panY + vy * speed * dt,
+        zoom: cam.zoom,
+      });
+    }
+
+    const stillMoving = this.animator.step(dt);
+    const { displayList } = this.animator.buildFrame(
+      this.viewportWidth,
+      this.viewportHeight,
+      this.getInteractionOverlay(),
+    );
+    this.painter.paint(this.ctx, displayList, this.dpr);
+    this.callbacks.onCameraChange?.(displayList.camera);
+
+    if (stillMoving || this.heldPanDirs.size > 0) {
+      this.rafId = requestAnimationFrame(this.onFrame);
+    }
+  };
+
+  private readonly handleResize = (): void => {
+    const rect = this.canvas.getBoundingClientRect();
+    this.viewportWidth = Math.max(1, Math.floor(rect.width));
+    this.viewportHeight = Math.max(1, Math.floor(rect.height));
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.canvas.width = Math.floor(this.viewportWidth * this.dpr);
+    this.canvas.height = Math.floor(this.viewportHeight * this.dpr);
+    this.wake();
+  };
+
+  private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
+    this.shiftHeld = e.shiftKey;
+    if (isTypingOrModalTarget(e.target)) {
+      return;
+    }
+
+    // Spacebar temporary Hand Tool (pan anywhere without triggering node clicks)
+    if (e.code === "Space" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      if (document.activeElement instanceof HTMLButtonElement) {
+        document.activeElement.blur();
+      }
+      if (!this.spaceHeld) {
+        this.spaceHeld = true;
+        this.hoveredTarget = null;
+        this.updateCursor();
+        this.wake();
+      }
+      return;
+    }
+
+    // Arrow keys or Shift+HJKL smooth 120fps camera panning
+    const panDir = mapEventToPanDir(e);
+    if (panDir) {
+      e.preventDefault();
+      const isFreshPress = !e.repeat && !this.heldPanDirs.has(panDir);
+      this.heldPanDirs.add(panDir);
+      if (isFreshPress) {
+        const nudge = e.shiftKey && e.key.startsWith("Arrow") ? 72 : 36;
+        const cam = this.animator.getCamera();
+        const dx = panDir === "LEFT" ? nudge : panDir === "RIGHT" ? -nudge : 0;
+        const dy = panDir === "UP" ? nudge : panDir === "DOWN" ? -nudge : 0;
+        this.animator.setCameraImmediate({
+          panX: cam.panX + dx,
+          panY: cam.panY + dy,
+          zoom: cam.zoom,
+        });
+      }
+      this.wake();
+    }
+  };
+
+  private readonly onWindowKeyUp = (e: KeyboardEvent): void => {
+    this.shiftHeld = e.shiftKey;
+
+    if (e.code === "Space") {
+      this.spaceHeld = false;
+      this.updateCursor();
+      return;
+    }
+
+    if (e.key === "ArrowLeft" || e.code === "KeyH") {
+      this.heldPanDirs.delete("LEFT");
+    } else if (e.key === "ArrowRight" || e.code === "KeyL") {
+      this.heldPanDirs.delete("RIGHT");
+    } else if (e.key === "ArrowUp" || e.code === "KeyK") {
+      this.heldPanDirs.delete("UP");
+    } else if (e.key === "ArrowDown" || e.code === "KeyJ") {
+      this.heldPanDirs.delete("DOWN");
+    } else if (e.key === "Shift") {
+      // Stop Shift+HJKL panning when Shift is released while H/J/K/L stays held
+      this.heldPanDirs.clear();
+    }
+  };
+
+  private readonly onWindowBlur = (): void => {
+    this.spaceHeld = false;
+    this.shiftHeld = false;
+    this.heldPanDirs.clear();
+    this.isPanning = false;
+    this.panOverride = false;
+    this.updateCursor();
+  };
+
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    if (e.button !== 0 && e.button !== 1) return;
+    if (e.button === 1) {
+      e.preventDefault();
+    }
+    this.isPanning = true;
+    this.panOverride = this.spaceHeld || e.button === 1;
+    this.dragMoved = this.panOverride;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+    this.canvas.setPointerCapture(e.pointerId);
+    this.updateCursor();
+  };
+
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    if (this.isPanning) {
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        this.dragMoved = true;
+      }
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      if (this.dragMoved) {
+        const cam = this.animator.getCamera();
+        this.animator.setCameraImmediate({
+          panX: cam.panX + dx,
+          panY: cam.panY + dy,
+          zoom: cam.zoom,
+        });
+        this.updateCursor();
+        this.wake();
+      }
+      return;
+    }
+
+    if (this.spaceHeld) {
+      return;
+    }
+
+    const hit = this.pickAtClient(e.clientX, e.clientY);
+    const prevKey = this.hoveredTarget ? JSON.stringify(this.hoveredTarget) : "";
+    const nextKey = hit ? JSON.stringify(hit) : "";
+    if (prevKey !== nextKey) {
+      this.hoveredTarget = hit;
+      this.updateCursor();
+      this.callbacks.onHoverChange?.(hit);
+      this.wake();
+    }
+  };
+
+  private readonly onPointerUp = (e: PointerEvent): void => {
+    if (!this.isPanning) return;
+    const wasPanOverride = this.panOverride;
+    this.isPanning = false;
+    this.panOverride = false;
+    if (this.canvas.hasPointerCapture(e.pointerId)) {
+      this.canvas.releasePointerCapture(e.pointerId);
+    }
+    this.updateCursor();
+
+    if (this.dragMoved || wasPanOverride || this.spaceHeld) return;
+
+    const hit = this.pickAtClient(e.clientX, e.clientY);
+    if (!hit) {
+      this.callbacks.onSelectNode(null);
+      this.callbacks.onSelectEdge(null, null);
+      return;
+    }
+
+    if (hit.type === "node-action") {
+      if (hit.action === "unfurl") {
+        this.callbacks.onUnfurlNode(hit.nodeId, "center");
+      } else if (hit.action === "refurl") {
+        this.callbacks.onUnfurlNode(hit.nodeId, "top-left");
+      } else if (hit.action === "enter-scope") {
+        this.callbacks.onEnterScope(hit.nodeId);
+      }
+      return;
+    }
+
+    if (hit.type === "edge") {
+      const rect = this.canvas.getBoundingClientRect();
+      const mid = this.animator.getEdgeScreenMidpoint(hit.edgeId) ?? {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      };
+      this.callbacks.onSelectNode(null);
+      this.callbacks.onSelectEdge(hit.edgeId, mid);
+      return;
+    }
+
+    this.callbacks.onSelectEdge(null, null);
+    this.callbacks.onSelectNode(hit.nodeId);
+  };
+
+  private readonly onDoubleClick = (e: MouseEvent): void => {
+    if (this.spaceHeld) return;
+    const hit = this.pickAtClient(e.clientX, e.clientY);
+    if (!hit) return;
+    if (hit.type === "node" || hit.type === "container") {
+      if (e.altKey) {
+        this.callbacks.onUnfurlSubtree(hit.nodeId);
+      } else {
+        this.callbacks.onUnfurlNode(
+          hit.nodeId,
+          hit.type === "container" ? "top-left" : "center",
+        );
+      }
+    }
+  };
+
+  private readonly onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    const cam = this.animator.getCamera();
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+
+    // Trackpad pinch or Ctrl/Meta wheel -> cursor-centered zoom
+    if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) === 0) {
+      const factor = Math.exp(-e.deltaY * 0.0022);
+      const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, cam.zoom * factor));
+      const worldX = (sx - cam.panX) / cam.zoom;
+      const worldY = (sy - cam.panY) / cam.zoom;
+      this.animator.setCameraImmediate({
+        panX: sx - worldX * nextZoom,
+        panY: sy - worldY * nextZoom,
+        zoom: nextZoom,
+      });
+    } else {
+      this.animator.setCameraImmediate({
+        panX: cam.panX - e.deltaX,
+        panY: cam.panY - e.deltaY,
+        zoom: cam.zoom,
+      });
+    }
+    this.wake();
+  };
+
+  private bindEvents(): void {
+    this.canvas.style.cursor = "grab";
+    this.canvas.addEventListener("pointerdown", this.onPointerDown);
+    this.canvas.addEventListener("pointermove", this.onPointerMove);
+    this.canvas.addEventListener("pointerup", this.onPointerUp);
+    this.canvas.addEventListener("dblclick", this.onDoubleClick);
+    this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
+    window.addEventListener("keydown", this.onWindowKeyDown);
+    window.addEventListener("keyup", this.onWindowKeyUp);
+    window.addEventListener("blur", this.onWindowBlur);
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(this.handleResize);
+      this.resizeObserver.observe(this.canvas);
+    }
+  }
+
+  dispose(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.heldPanDirs.clear();
+    this.canvas.removeEventListener("pointerdown", this.onPointerDown);
+    this.canvas.removeEventListener("pointermove", this.onPointerMove);
+    this.canvas.removeEventListener("pointerup", this.onPointerUp);
+    this.canvas.removeEventListener("dblclick", this.onDoubleClick);
+    this.canvas.removeEventListener("wheel", this.onWheel);
+    window.removeEventListener("keydown", this.onWindowKeyDown);
+    window.removeEventListener("keyup", this.onWindowKeyUp);
+    window.removeEventListener("blur", this.onWindowBlur);
+    this.resizeObserver?.disconnect();
+  }
+}
