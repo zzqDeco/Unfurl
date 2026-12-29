@@ -35,12 +35,17 @@ export interface DisplayNodeItem {
   readonly actions: readonly DisplayNodeAction[];
 }
 
+export type EdgeLabelMode = "full" | "compact" | "hidden";
+
 export interface DisplayEdgeItem {
   readonly id: string;
   readonly source: Fqn;
   readonly target: Fqn;
   readonly points: readonly Point[];
   readonly labelAnchor: Point;
+  readonly labelMode?: EdgeLabelMode;
+  readonly labelText?: string;
+  readonly labelBox?: Rect | null;
   readonly opacity: number;
   readonly isSpotlighted: boolean;
   readonly isHovered: boolean;

@@ -8,6 +8,7 @@ import type {
   Point,
   TraceRole,
 } from "@unfurl/contracts";
+import { layoutEdgeLabels } from "./edge-label-layout.ts";
 import {
   computeEdgeLabelAnchor,
   normalizeOrthogonalPolyline,
@@ -472,23 +473,48 @@ export function renderSceneToSvg(
     parts.push(cardParts.join(""));
   }
 
-  // 4. Edge labels above cards
-  for (const { edge, anchor } of preparedEdges) {
-    const pe = edge.edge;
-    if (!pe.primaryLabel && pe.count <= 1) continue;
-    const alpha = (pe.isSpotlighted ? 1 : 0.1) * (pe.diffStatus === "removed" ? 0.68 : 1);
-    const isBundled = pe.count > 1;
-    const rawLabel = isBundled ? `×${pe.count} ${pe.primaryLabel}` : pe.primaryLabel;
-    const truncated = truncateByWidth(rawLabel, 180, 6.2);
-    const estW = Math.ceil(measureUnits(truncated) * 6.2);
+  // 4. Collision-free edge labels above cards
+  const resolvedSvgLabels = layoutEdgeLabels(
+    allNodes.map((n) => ({
+      id: n.id,
+      mode: n.mode,
+      rect: n.worldRect,
+      headerHeight: n.headerHeight,
+      opacity: 1,
+    })),
+    preparedEdges.map(({ edge, pts }) => ({
+      id: edge.id,
+      points: pts,
+      edge: edge.edge,
+      opacity: 1,
+      isSpotlighted: edge.edge.isSpotlighted,
+    })),
+    0,
+    1,
+  );
 
-    if (isBundled) {
-      const pillW = estW + 14;
-      const pillH = 20;
+  for (const { edge } of preparedEdges) {
+    const resolved = resolvedSvgLabels.get(edge.id);
+    if (!resolved || resolved.mode === "hidden" || resolved.text.length === 0) {
+      continue;
+    }
+    const pe = edge.edge;
+    const anchor = resolved.anchor;
+    const alpha =
+      (pe.isSpotlighted ? 1 : 0.1) * (pe.diffStatus === "removed" ? 0.68 : 1);
+    const isCompact = resolved.mode === "compact";
+    const isBundled = pe.count > 1;
+    const truncated = resolved.text;
+    const estW = Math.ceil(measureUnits(truncated) * (isCompact ? 6.6 : 6.2));
+
+    if (isBundled || isCompact) {
+      const pillW = Math.max(isCompact ? 28 : 0, estW + (isCompact ? 12 : 14));
+      const pillH = isCompact ? 19 : 20;
+      const font = isCompact ? MONO_FONT : SANS_FONT;
       parts.push(
         `<g opacity="${fmt(alpha)}">`,
         `<rect x="${fmt(anchor.x - pillW / 2)}" y="${fmt(anchor.y - pillH / 2)}" width="${pillW}" height="${pillH}" rx="6" fill="${escapeXml(palette.edgePillBg)}" stroke="${escapeXml(palette.edgePillBorder)}" stroke-width="1"/>`,
-        `<text x="${fmt(anchor.x)}" y="${fmt(anchor.y + 0.5)}" fill="${escapeXml(palette.edgePillText)}" font-family="${SANS_FONT}" font-size="10.5" font-weight="500" text-anchor="middle" dominant-baseline="central">${escapeXml(truncated)}</text>`,
+        `<text x="${fmt(anchor.x)}" y="${fmt(anchor.y + 0.5)}" fill="${escapeXml(palette.edgePillText)}" font-family="${font}" font-size="10.5" font-weight="500" text-anchor="middle" dominant-baseline="central">${escapeXml(truncated)}</text>`,
         `</g>`,
       );
     } else {

@@ -2,6 +2,18 @@ export {
   SceneAnimator,
   type InteractionOverlayState,
 } from "./animator.ts";
+export {
+  ACTIVE_MAX_TEXT_PX,
+  formatEdgeDisplayLabel,
+  generateEdgeLabelCandidates,
+  layoutEdgeLabels,
+  measureLabelUnits,
+  RESTING_MAX_TEXT_PX,
+  truncateLabelUnits,
+  type LabelLayoutEdgeInput,
+  type LabelObstacleNode,
+  type ResolvedEdgeLabel,
+} from "./edge-label-layout.ts";
 export { SpatialHitMap } from "./hit-map.ts";
 export { resolveLodTier } from "./lod.ts";
 export {

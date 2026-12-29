@@ -10,6 +10,11 @@ import type {
   TraceRole,
 } from "@unfurl/contracts";
 import {
+  ACTIVE_MAX_TEXT_PX,
+  formatEdgeDisplayLabel,
+  RESTING_MAX_TEXT_PX,
+} from "../core/edge-label-layout.ts";
+import {
   getCanvasPalette,
   type CanvasPalette,
   type CanvasThemeMode,
@@ -411,9 +416,16 @@ export class Canvas2DPainter {
       }
     }
 
-    // 7. Edge labels (above cards so labels are never sliced)
+    // 7. Edge labels (resting first, active hovered/selected on very top)
     for (const edge of displayList.edges) {
-      this.drawEdgeLabel(ctx, palette, edge, lod, camera.zoom);
+      if (!edge.isHovered && !edge.isSelected) {
+        this.drawEdgeLabel(ctx, palette, edge, lod, camera.zoom);
+      }
+    }
+    for (const edge of displayList.edges) {
+      if (edge.isHovered || edge.isSelected) {
+        this.drawEdgeLabel(ctx, palette, edge, lod, camera.zoom);
+      }
     }
 
     ctx.restore();
@@ -807,31 +819,52 @@ export class Canvas2DPainter {
     zoom: number,
   ): void {
     if (item.points.length < 2) return;
+    if (item.labelMode === "hidden") return;
+
     const isActive = item.isSelected || item.isHovered;
     const alpha = item.opacity * (item.isSpotlighted ? 1 : 0.1);
 
-    const showLabel =
-      (lod === 0 && (item.edge.primaryLabel.length > 0 || item.edge.count > 1)) ||
-      (lod === 1 && (item.edge.count > 1 || isActive)) ||
-      (lod === 2 && isActive);
+    if (item.labelMode === undefined) {
+      const showLabel =
+        (lod === 0 &&
+          (item.edge.primaryLabel.length > 0 || item.edge.count > 1)) ||
+        (lod === 1 && (item.edge.count > 1 || isActive)) ||
+        (lod === 2 && isActive);
+      if (!showLabel || zoom < 0.18) return;
+    } else if (zoom < 0.18) {
+      return;
+    }
 
-    if (!showLabel || zoom < 0.18) return;
+    const isCompact = item.labelMode === "compact";
+    const isBundled = item.edge.count > 1;
+    const sem = resolveSemanticHighlight(
+      palette,
+      item.edge.traceRole,
+      item.edge.diffStatus,
+    );
+    const rawLabel =
+      item.labelText && item.labelText.length > 0
+        ? item.labelText
+        : isCompact
+          ? `×${item.edge.count}`
+          : formatEdgeDisplayLabel(item.edge.primaryLabel, item.edge.count);
+    if (rawLabel.length === 0) return;
 
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    const isBundled = item.edge.count > 1;
-    const label = isBundled
-      ? `×${item.edge.count} ${item.edge.primaryLabel}`
-      : item.edge.primaryLabel;
+    const isPill = isCompact || isBundled || isActive || sem !== null;
+    ctx.font = `${isPill ? "500" : "400"} 10.5px ${isCompact ? MONO_FONT : SANS_FONT}`;
+    const maxTextW = isActive ? ACTIVE_MAX_TEXT_PX : RESTING_MAX_TEXT_PX + 4;
+    const { truncated, width: textW } = this.cachedEdgeLabel(
+      ctx,
+      rawLabel,
+      maxTextW,
+    );
 
-    ctx.font = `${isBundled || isActive ? "500" : "400"} 10.5px ${SANS_FONT}`;
-    const { truncated, width: textW } = this.cachedEdgeLabel(ctx, label, 180);
-
-    if (isBundled || isActive) {
-      // Pill capsule ONLY for interactive bundled edges or hovered/selected edges
-      const pillW = textW + 14;
-      const pillH = 20;
+    if (isPill) {
+      const pillW = Math.max(isCompact ? 28 : 0, textW + (isCompact ? 12 : 14));
+      const pillH = isCompact ? 19 : 20;
       const px = item.labelAnchor.x - pillW / 2;
       const py = item.labelAnchor.y - pillH / 2;
 
@@ -839,10 +872,18 @@ export class Canvas2DPainter {
       ctx.fillStyle = palette.edgePillBg;
       ctx.fill();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = isActive ? palette.edgeHighlight : palette.edgePillBorder;
+      ctx.strokeStyle = isActive
+        ? palette.edgeHighlight
+        : sem
+          ? sem.color
+          : palette.edgePillBorder;
       ctx.stroke();
 
-      ctx.fillStyle = isActive ? palette.edgeHighlight : palette.edgePillText;
+      ctx.fillStyle = isActive
+        ? palette.edgeHighlight
+        : sem
+          ? sem.color
+          : palette.edgePillText;
     } else {
       // Borderless knock-out halo so text floats cleanly on the line with zero box clutter
       const haloW = textW + 10;

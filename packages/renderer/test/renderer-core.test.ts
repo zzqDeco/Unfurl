@@ -9,6 +9,8 @@ import {
   createSpring,
   DEFAULT_EDGE_SAMPLES,
   findSpatialNeighbor,
+  formatEdgeDisplayLabel,
+  layoutEdgeLabels,
   normalizeOrthogonalPolyline,
   renderSceneToSvg,
   resamplePolyline,
@@ -553,5 +555,146 @@ describe("@unfurl/renderer headless core", () => {
     const emptySvg = renderSceneToSvg(emptyScene);
     expect(emptySvg.startsWith("<svg ")).toBe(true);
     expect(emptySvg.endsWith("</svg>")).toBe(true);
+  });
+
+  test("layoutEdgeLabels staggers parallel horizontal edges, avoids node cards, degrades tight bundles to ×N, and reveals full text on hover", () => {
+    const baseScene = makeSimpleScene(false);
+    const mallRect = baseScene.nodes[asFqn("mall")]!.worldRect; // x: 20..240, y: 20..116
+    const payRect = baseScene.nodes[asFqn("pay")]!.worldRect; // x: 360..580, y: 20..116
+
+    // Strip redundant (+N) suffix when prepending ×N
+    expect(formatEdgeDisplayLabel("单次无重放调用远程 MCP 工具 (+3)", 4)).toBe(
+      "×4 单次无重放调用远程 MCP 工具",
+    );
+
+    const makeEdge = (
+      id: string,
+      points: Array<{ x: number; y: number }>,
+      primaryLabel: string,
+      count: number,
+      isHovered = false,
+    ) => ({
+      id,
+      points,
+      opacity: 1,
+      isSpotlighted: true,
+      isHovered,
+      edge: {
+        id,
+        source: asFqn("mall"),
+        target: asFqn("pay"),
+        primaryLabel,
+        technology: null,
+        line: "solid" as const,
+        count,
+        atomicRelations: [],
+        isSpotlighted: true,
+      },
+    });
+
+    // 1. Two tightly spaced parallel horizontal wires (10px apart vertically) stagger horizontally so boxes never overlap
+    const parallelResolved = layoutEdgeLabels(
+      [],
+      [
+        makeEdge(
+          "e1",
+          [
+            { x: 0, y: 100 },
+            { x: 520, y: 100 },
+          ],
+          "Route storefront requests",
+          3,
+        ),
+        makeEdge(
+          "e2",
+          [
+            { x: 0, y: 110 },
+            { x: 520, y: 110 },
+          ],
+          "Emit telemetry & audit",
+          2,
+        ),
+      ],
+      0,
+      1,
+    );
+    const r1 = parallelResolved.get("e1")!;
+    const r2 = parallelResolved.get("e2")!;
+    expect(r1.mode).toBe("full");
+    expect(r2.mode).toBe("full");
+    expect(r1.anchor.x).not.toBeCloseTo(r2.anchor.x, 1);
+    const b1 = r1.box!;
+    const b2 = r2.box!;
+    const overlap =
+      b1.x < b2.x + b2.width &&
+      b1.x + b1.width > b2.x &&
+      b1.y < b2.y + b2.height &&
+      b1.y + b1.height > b2.y;
+    expect(overlap).toBe(false);
+
+    // 2. Tight 80px gap between mall (right=240) and pay (left=320): long bundled edge degrades to compact `×4`,
+    //    and a crowded single edge in the same gap suppresses at rest until hovered!
+    const tightNodes = [
+      {
+        id: asFqn("mall"),
+        mode: "collapsed" as const,
+        rect: mallRect,
+        headerHeight: 0,
+        opacity: 1,
+      },
+      {
+        id: asFqn("pay"),
+        mode: "leaf" as const,
+        rect: { ...payRect, x: 320 },
+        headerHeight: 0,
+        opacity: 1,
+      },
+    ];
+    const tightEdges = [
+      makeEdge(
+        "tight-bundle",
+        [
+          { x: 240, y: 60 },
+          { x: 320, y: 60 },
+        ],
+        "放行 /mcp 与 /mcp/:server 工具调用并校验权限 (+3)",
+        4,
+      ),
+      makeEdge(
+        "tight-single",
+        [
+          { x: 240, y: 68 },
+          { x: 320, y: 68 },
+        ],
+        "单条很长的中文描述文案",
+        1,
+      ),
+    ];
+    const tightResting = layoutEdgeLabels(tightNodes, tightEdges, 0, 1);
+    expect(tightResting.get("tight-bundle")?.mode).toBe("compact");
+    expect(tightResting.get("tight-bundle")?.text).toBe("×4");
+    expect(tightResting.get("tight-single")?.mode).toBe("hidden");
+
+    // Hovering the suppressed single edge elevates it to full visible pill immediately
+    const tightHovered = layoutEdgeLabels(
+      tightNodes,
+      [
+        tightEdges[0]!,
+        makeEdge(
+          "tight-single",
+          [
+            { x: 240, y: 68 },
+            { x: 320, y: 68 },
+          ],
+          "单条很长的中文描述文案",
+          1,
+          true,
+        ),
+      ],
+      0,
+      1,
+    );
+    expect(tightHovered.get("tight-single")?.mode).toBe("full");
+    expect(tightHovered.get("tight-single")?.text).toContain("单条很长的中文描述文案");
   });
 });

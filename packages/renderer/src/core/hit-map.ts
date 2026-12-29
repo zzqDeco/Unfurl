@@ -24,6 +24,7 @@ export interface HitEdgeInput {
   readonly id: string;
   readonly points: readonly Point[];
   readonly labelAnchor: Point;
+  readonly labelBox?: Rect | null;
   readonly opacity: number;
   readonly isExiting: boolean;
   readonly edge: Pick<ProjectedEdge, "primaryLabel" | "count">;
@@ -39,6 +40,7 @@ interface IndexedEntry {
   target: HitTarget;
   edgePoints?: readonly Point[];
   labelAnchor?: Point;
+  labelBox?: Rect | null;
   hasLabel?: boolean;
 }
 
@@ -118,8 +120,16 @@ export class SpatialHitMap {
         maxX = Math.max(maxX, p.x);
         maxY = Math.max(maxY, p.y);
       }
-      const hasLabel = edge.edge.primaryLabel.length > 0 || edge.edge.count > 1;
-      if (hasLabel) {
+      const hasLabel =
+        edge.labelBox !== undefined
+          ? edge.labelBox !== null
+          : edge.edge.primaryLabel.length > 0 || edge.edge.count > 1;
+      if (edge.labelBox) {
+        minX = Math.min(minX, edge.labelBox.x) - 10;
+        minY = Math.min(minY, edge.labelBox.y) - 10;
+        maxX = Math.max(maxX, edge.labelBox.x + edge.labelBox.width) + 10;
+        maxY = Math.max(maxY, edge.labelBox.y + edge.labelBox.height) + 10;
+      } else if (hasLabel) {
         minX = Math.min(minX, edge.labelAnchor.x - 56) - 10;
         minY = Math.min(minY, edge.labelAnchor.y - 16) - 10;
         maxX = Math.max(maxX, edge.labelAnchor.x + 56) + 10;
@@ -141,6 +151,7 @@ export class SpatialHitMap {
         target: { type: "edge", edgeId: edge.id },
         edgePoints: edge.points,
         labelAnchor: edge.labelAnchor,
+        labelBox: edge.labelBox,
         hasLabel,
       });
     }
@@ -166,13 +177,25 @@ export class SpatialHitMap {
     for (const entry of candidates) {
       if (entry.target.type === "edge" && entry.edgePoints) {
         let hitEdge = false;
-        // First check exact label capsule hit around computed labelAnchor
-        if (entry.hasLabel && entry.labelAnchor) {
-          if (
-            Math.abs(worldX - entry.labelAnchor.x) <= 52 &&
-            Math.abs(worldY - entry.labelAnchor.y) <= 14
-          ) {
-            hitEdge = true;
+        // First check exact label capsule hit around resolved labelBox or fallback labelAnchor
+        if (entry.hasLabel) {
+          if (entry.labelBox) {
+            const lb = entry.labelBox;
+            if (
+              worldX >= lb.x - 4 &&
+              worldX <= lb.x + lb.width + 4 &&
+              worldY >= lb.y - 4 &&
+              worldY <= lb.y + lb.height + 4
+            ) {
+              hitEdge = true;
+            }
+          } else if (entry.labelAnchor) {
+            if (
+              Math.abs(worldX - entry.labelAnchor.x) <= 52 &&
+              Math.abs(worldY - entry.labelAnchor.y) <= 14
+            ) {
+              hitEdge = true;
+            }
           }
         }
         if (!hitEdge) {
