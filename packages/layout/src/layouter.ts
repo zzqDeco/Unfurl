@@ -200,11 +200,11 @@ export class CompoundIncrementalLayouter {
       "elk.edgeRouting": "ORTHOGONAL",
       "elk.layered.crossingMinimization.semiInteractive": "true",
       "elk.layered.cycleBreaking.strategy": "GREEDY",
-      "elk.spacing.nodeNode": "42",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "136",
-      "elk.spacing.edgeNode": "28",
-      "elk.spacing.edgeEdge": "18",
-      "elk.layered.spacing.edgeNodeBetweenLayers": "28",
+      "elk.spacing.nodeNode": "52",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "188",
+      "elk.spacing.edgeNode": "34",
+      "elk.spacing.edgeEdge": "26",
+      "elk.layered.spacing.edgeNodeBetweenLayers": "34",
     };
 
     const buildElkNode = (id: Fqn, siblingIndex: number): ElkNodeLike => {
@@ -231,8 +231,11 @@ export class CompoundIncrementalLayouter {
           id,
           layoutOptions: {
             "elk.padding": formatElkPadding(pad),
-            "elk.spacing.nodeNode": "36",
-            "elk.layered.spacing.nodeNodeBetweenLayers": "108",
+            "elk.spacing.nodeNode": "46",
+            "elk.layered.spacing.nodeNodeBetweenLayers": "164",
+            "elk.spacing.edgeNode": "30",
+            "elk.spacing.edgeEdge": "24",
+            "elk.layered.spacing.edgeNodeBetweenLayers": "28",
             "elk.nodeSize.constraints": "MINIMUM_SIZE",
             "elk.nodeSize.minimum": `(${minHeaderW}, 128)`,
           },
