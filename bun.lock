@@ -20,6 +20,9 @@
       "dependencies": {
         "@unfurl/c4-loader": "workspace:*",
         "@unfurl/contracts": "workspace:*",
+        "@unfurl/layout": "workspace:*",
+        "@unfurl/projection": "workspace:*",
+        "@unfurl/renderer": "workspace:*",
         "chokidar": "^4.0.3",
       },
     },

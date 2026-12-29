@@ -1,11 +1,80 @@
 import {
   asFqn,
+  type BlastDirection,
   type Fqn,
   type LayoutDirection,
+  type TraceSpec,
   type UnfurlState,
 } from "@unfurl/contracts";
 
 export const MAX_HASH_CHARS = 2048;
+
+function parseTraceParam(raw: string | null): TraceSpec | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+
+  if (trimmed.startsWith("blast:")) {
+    const rest = trimmed.slice("blast:".length);
+    const firstColon = rest.indexOf(":");
+    const secondColon = firstColon >= 0 ? rest.indexOf(":", firstColon + 1) : -1;
+    if (firstColon > 0 && secondColon > firstColon + 1) {
+      const dirRaw = rest.slice(0, firstColon);
+      const hopsRaw = rest.slice(firstColon + 1, secondColon);
+      const nodeRaw = rest.slice(secondColon + 1).trim();
+      const direction: BlastDirection | null =
+        dirRaw === "upstream" || dirRaw === "downstream" || dirRaw === "both"
+          ? dirRaw
+          : null;
+      const hops = Number.parseInt(hopsRaw, 10);
+      if (direction && Number.isFinite(hops) && hops >= 1 && nodeRaw.length > 0) {
+        return {
+          kind: "blast-radius",
+          nodeId: asFqn(nodeRaw),
+          direction,
+          maxHops: Math.min(8, Math.max(1, hops)),
+        };
+      }
+    }
+    return null;
+  }
+
+  if (trimmed.startsWith("path:")) {
+    const rest = trimmed.slice("path:".length);
+    const sepIdx = rest.indexOf("~");
+    if (sepIdx > 0 && sepIdx < rest.length - 1) {
+      const fromRaw = rest.slice(0, sepIdx).trim();
+      const toRaw = rest.slice(sepIdx + 1).trim();
+      if (fromRaw.length > 0 && toRaw.length > 0) {
+        return {
+          kind: "path",
+          fromId: asFqn(fromRaw),
+          toId: asFqn(toRaw),
+        };
+      }
+    }
+    return null;
+  }
+
+  if (trimmed.startsWith("spot:")) {
+    const nodeRaw = trimmed.slice("spot:".length).trim();
+    if (nodeRaw.length > 0) {
+      return { kind: "spotlight", nodeId: asFqn(nodeRaw) };
+    }
+  }
+  return null;
+}
+
+function serializeTraceParam(trace: TraceSpec | null | undefined): string | null {
+  if (!trace) return null;
+  if (trace.kind === "blast-radius") {
+    return `blast:${trace.direction}:${trace.maxHops}:${trace.nodeId}`;
+  }
+  if (trace.kind === "path") {
+    return `path:${trace.fromId}~${trace.toId}`;
+  }
+  return null;
+}
 
 export function parseHashToUnfurlState(hash: string): UnfurlState {
   const cleaned = hash.startsWith("#") ? hash.slice(1) : hash;
@@ -24,13 +93,24 @@ export function parseHashToUnfurlState(hash: string): UnfurlState {
 
   const rootParam = params.get("root")?.trim() ?? "";
   const spotParam = params.get("spot")?.trim() ?? "";
+  const trace = parseTraceParam(params.get("trace"));
   const dirParam = params.get("dir");
   const direction: LayoutDirection = dirParam === "DOWN" ? "DOWN" : "RIGHT";
+  const diffOnlyChanges = params.get("diffonly") === "1";
+
+  const spotlightId =
+    trace?.kind === "spotlight"
+      ? trace.nodeId
+      : spotParam.length > 0
+        ? asFqn(spotParam)
+        : null;
 
   return {
     expandedIds,
     rootScope: rootParam.length > 0 ? asFqn(rootParam) : null,
-    spotlightId: spotParam.length > 0 ? asFqn(spotParam) : null,
+    spotlightId,
+    trace: trace ?? (spotlightId ? { kind: "spotlight", nodeId: spotlightId } : null),
+    diffOnlyChanges,
     direction,
   };
 }
@@ -46,8 +126,14 @@ function buildHashWithExpanded(
   if (expandedList.length > 0) {
     params.set("exp", expandedList.join(","));
   }
-  if (state.spotlightId) {
+  const serializedTrace = serializeTraceParam(state.trace);
+  if (serializedTrace) {
+    params.set("trace", serializedTrace);
+  } else if (state.spotlightId) {
     params.set("spot", state.spotlightId);
+  }
+  if (state.diffOnlyChanges) {
+    params.set("diffonly", "1");
   }
   if (state.direction !== "RIGHT") {
     params.set("dir", state.direction);

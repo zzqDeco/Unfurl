@@ -5,6 +5,8 @@ import type { UnfurlSnapshot, UnfurlStore } from "../state/unfurl-store.ts";
 import {
   ChevronDownIcon,
   CollapseIcon,
+  DiffIcon,
+  DownloadIcon,
   FitIcon,
   FlowLrIcon,
   FlowTbIcon,
@@ -12,6 +14,7 @@ import {
   LayersIcon,
   MoonIcon,
   RedoIcon,
+  RouteIcon,
   SearchIcon,
   SunIcon,
   UndoIcon,
@@ -23,9 +26,21 @@ interface TopBarHudProps {
 }
 
 export function TopBarHud({ snapshot, store }: TopBarHudProps) {
-  const { model, state, theme, canUndo, canRedo, viewsOpen } = snapshot;
+  const {
+    model,
+    diffOverlay,
+    state,
+    theme,
+    canUndo,
+    canRedo,
+    viewsOpen,
+    staticWorkspaces,
+    activeWorkspaceId,
+  } = snapshot;
   const [activeViewIdx, setActiveViewIdx] = useState(0);
+  const [wsOpen, setWsOpen] = useState(false);
   const viewsMenuRef = useRef<HTMLDivElement | null>(null);
+  const wsMenuRef = useRef<HTMLDivElement | null>(null);
   const presets = model?.presets ?? [];
 
   useEffect(() => {
@@ -33,6 +48,24 @@ export function TopBarHud({ snapshot, store }: TopBarHudProps) {
       setActiveViewIdx(0);
     }
   }, [viewsOpen]);
+
+  useEffect(() => {
+    if (!wsOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wsMenuRef.current && !wsMenuRef.current.contains(e.target as Node)) {
+        setWsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setWsOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [wsOpen]);
 
   useEffect(() => {
     if (!viewsOpen) return;
@@ -92,8 +125,13 @@ export function TopBarHud({ snapshot, store }: TopBarHudProps) {
     });
   }
 
+  const activeWorkspace = staticWorkspaces.find(
+    (w) => w.id === activeWorkspaceId,
+  );
   const hasExpansionOrSpot =
-    state.expandedIds.size > 0 || state.spotlightId !== null;
+    state.expandedIds.size > 0 ||
+    state.spotlightId !== null ||
+    state.trace != null;
 
   return (
     <>
@@ -101,7 +139,9 @@ export function TopBarHud({ snapshot, store }: TopBarHudProps) {
         <button
           type="button"
           className="brand-btn"
-          title={state.rootScope ? "Return to Global Scope (⌫)" : "Unfurl (F to Fit)"}
+          title={
+            state.rootScope ? "Return to Global Scope (⌫)" : "Unfurl (F to Fit)"
+          }
           onClick={(e) => {
             e.currentTarget.blur();
             if (state.rootScope) {
@@ -114,6 +154,49 @@ export function TopBarHud({ snapshot, store }: TopBarHudProps) {
           <span className="brand-mark" />
           Unfurl
         </button>
+
+        {staticWorkspaces.length > 1 && activeWorkspace && (
+          <>
+            <span className="hud-divider" />
+            <div className="views-anchor" ref={wsMenuRef}>
+              <button
+                type="button"
+                className={`hud-btn ${wsOpen ? "hud-btn-subtle" : ""}`}
+                data-testid="workspace-switcher"
+                title="Switch Architecture Demo Workspace"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setWsOpen((v) => !v);
+                }}
+              >
+                <span className="ws-switcher-label">{activeWorkspace.title}</span>
+                <ChevronDownIcon size={11} />
+              </button>
+              {wsOpen && (
+                <div className="hud-surface views-menu" role="menu">
+                  {staticWorkspaces.map((ws) => (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      role="menuitem"
+                      className="views-menu-item ws-menu-item"
+                      data-active={ws.id === activeWorkspaceId ? "true" : "false"}
+                      onClick={() => {
+                        setWsOpen(false);
+                        void store.switchStaticWorkspace(ws.id);
+                      }}
+                    >
+                      <div className="ws-menu-title">{ws.title}</div>
+                      {ws.subtitle && (
+                        <div className="ws-menu-sub">{ws.subtitle}</div>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
 
         {scopeTrail.length > 0 && (
           <nav className="breadcrumb-list" aria-label="Scope Breadcrumb">
@@ -187,6 +270,56 @@ export function TopBarHud({ snapshot, store }: TopBarHudProps) {
             </div>
           </>
         )}
+
+        {diffOverlay && (
+          <>
+            <span className="hud-divider" />
+            <div className="diff-pill-group" data-testid="diff-summary-pill">
+              <DiffIcon size={12} />
+              <span className="diff-count-added">+{diffOverlay.summary.added}</span>
+              <span className="diff-count-modified">~{diffOverlay.summary.modified}</span>
+              <span className="diff-count-removed">−{diffOverlay.summary.removed}</span>
+              <button
+                type="button"
+                className={`hud-btn ${state.diffOnlyChanges ? "hud-btn-primary" : "hud-btn-subtle"}`}
+                data-testid="diff-only-btn"
+                title="Dim unchanged elements (M)"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  void store.setDiffOnlyChanges(!state.diffOnlyChanges);
+                }}
+              >
+                Only Changes
+              </button>
+              {diffOverlay.changedNodeIds.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="hud-btn hud-btn-icon"
+                    title="Previous change (⇧N)"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      void store.jumpToChangedNode(true);
+                    }}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    className="hud-btn hud-btn-icon"
+                    title="Next change (N)"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      void store.jumpToChangedNode(false);
+                    }}
+                  >
+                    ↓
+                  </button>
+                </>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       <div className="hud-surface topbar-right">
@@ -202,6 +335,34 @@ export function TopBarHud({ snapshot, store }: TopBarHudProps) {
         >
           <SearchIcon size={13} />
           <span className="kbd-hint">⌘K</span>
+        </button>
+
+        <button
+          type="button"
+          className="hud-btn hud-btn-icon"
+          data-testid="path-trace-trigger"
+          aria-label="Trace Path"
+          title="Atomic Path Trace & Path Unfurl (P)"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            store.setPathTraceOpen(true);
+          }}
+        >
+          <RouteIcon />
+        </button>
+
+        <button
+          type="button"
+          className="hud-btn hud-btn-icon"
+          data-testid="export-trigger"
+          aria-label="Export SVG or PNG"
+          title="Export Vector SVG / 2× PNG (X)"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            store.setExportOpen(true);
+          }}
+        >
+          <DownloadIcon />
         </button>
 
         <span className="hud-divider" />

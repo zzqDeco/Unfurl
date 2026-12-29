@@ -494,4 +494,95 @@ test.describe("Unfurl In-Place Expanding Canvas", () => {
     expect(afterFocused.selected).not.toBeNull();
     expect(errors).toEqual([]);
   });
+
+  test("supports multi-hop Blast Radius (A), exact Atomic Path Unfurl (P), and Vector SVG Export modal (X)", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        errors.push(msg.text());
+      }
+    });
+
+    await page.goto("/");
+    await waitForCanvasReady(page);
+
+    // 1. Focus 'customer' via "/" search and trigger Blast Radius via 'A'
+    await page.keyboard.press("/");
+    await page.getByTestId("cmd-k-input").fill("customer");
+    await page.keyboard.press("Enter");
+    await waitForCanvasReady(page);
+
+    await page.keyboard.press("a");
+    await waitForCanvasReady(page);
+    const traceBar = page.getByTestId("trace-status-bar");
+    await expect(traceBar).toBeVisible();
+    await expect(page.getByTestId("trace-hops-value")).toHaveText("2 hops");
+
+    // Step hops to 3 via "+" button
+    await page.getByRole("button", { name: "Increase hops" }).click();
+    await waitForCanvasReady(page);
+    await expect(page.getByTestId("trace-hops-value")).toHaveText("3 hops");
+
+    // Clear blast radius via Escape (first Esc clears node selection, second Esc clears trace)
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await waitForCanvasReady(page);
+    await expect(traceBar).toBeHidden();
+
+    // 2. Open Path Trace modal (P), pick 'customer' -> 'stock_db', and verify Path Unfurl expands real atomic chain
+    await page.keyboard.press("p");
+    const pathModal = page.getByTestId("path-trace-modal");
+    await expect(pathModal).toBeVisible();
+
+    const pathInput = page.getByTestId("path-trace-input");
+    await pathInput.fill("customer");
+    await page.keyboard.press("Enter");
+    await pathInput.fill("stock_db");
+    await page.keyboard.press("Enter");
+    await waitForCanvasReady(page);
+
+    await expect(pathModal).toBeHidden();
+    await expect(traceBar).toBeVisible();
+    await expect(traceBar).toContainText("Path Unfurl");
+
+    const pathSnap = await page.evaluate(() => ({
+      snap: (window as unknown as {
+        __UNFURL_TEST_API__: {
+          getSnapshot: () => {
+            expandedIds: string[];
+            visibleNodeIds: string[];
+            trace: { kind: string; fromId?: string; toId?: string } | null;
+          };
+          exportSvg: () => string | null;
+        };
+      }).__UNFURL_TEST_API__.getSnapshot(),
+      svg: (window as unknown as {
+        __UNFURL_TEST_API__: { exportSvg: () => string | null };
+      }).__UNFURL_TEST_API__.exportSvg(),
+      hash: window.location.hash,
+    }));
+
+    expect(pathSnap.snap.trace?.kind).toBe("path");
+    expect(pathSnap.snap.expandedIds).toContain("mall");
+    expect(pathSnap.snap.expandedIds).toContain("mall.edge");
+    expect(pathSnap.snap.expandedIds).toContain("mall.orders");
+    expect(pathSnap.snap.expandedIds).toContain("mall.inventory");
+    expect(pathSnap.snap.visibleNodeIds).toContain("mall.inventory.stock_db");
+    expect(pathSnap.hash).toContain("trace=path");
+    expect(pathSnap.svg?.startsWith("<svg ")).toBe(true);
+
+    // 3. Open Export Modal (X) and export Vector SVG
+    await page.keyboard.press("x");
+    const exportModal = page.getByTestId("export-modal");
+    await expect(exportModal).toBeVisible();
+    await page.getByTestId("export-svg-btn").click();
+    await expect(page.getByTestId("export-status")).toContainText("Exported vector SVG");
+    await page.keyboard.press("Escape");
+    await expect(exportModal).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
 });

@@ -125,3 +125,52 @@ export function HelpIcon({ size = 14 }: IconProps) {
     </svg>
   );
 }
+
+export function DownloadIcon({ size = 14 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 2.25V10.25" />
+      <path d="M5 7.5L8 10.5L11 7.5" />
+      <path d="M2.5 11.75V12.75C2.5 13.3 2.95 13.75 3.5 13.75H12.5C13.05 13.75 13.5 13.3 13.5 12.75V11.75" />
+    </svg>
+  );
+}
+
+export function RouteIcon({ size = 14 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="3.5" cy="12" r="1.75" />
+      <circle cx="12.5" cy="4" r="1.75" />
+      <path d="M5.25 12H8.5C9.6 12 10.25 11.35 10.25 10.25V5.75C10.25 4.65 10.9 4 12 4H10.75" />
+    </svg>
+  );
+}
+
+export function RadarIcon({ size = 14 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" />
+      <circle cx="8" cy="8" r="2.75" />
+      <path d="M8 8L12.2 3.8" />
+    </svg>
+  );
+}
+
+export function DiffIcon({ size = 14 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M8 3.25V7.75M5.75 5.5H10.25" />
+      <path d="M5.75 11.75H10.25" />
+    </svg>
+  );
+}
+
+export function CodeJumpIcon({ size = 13 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5.5 4.5L2 8L5.5 11.5" />
+      <path d="M10.5 4.5L14 8L10.5 11.5" />
+      <path d="M8.8 3.5L7.2 12.5" />
+    </svg>
+  );
+}

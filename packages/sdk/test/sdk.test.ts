@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { asFqn, type ArchModel } from "@unfurl/contracts";
-import { UnfurlSession } from "../src/index.ts";
+import {
+  parseHashToUnfurlState,
+  serializeUnfurlStateToHash,
+  UnfurlSession,
+} from "../src/index.ts";
 
 function makeSdkModel(): ArchModel {
   const baseStyle = {
@@ -181,6 +185,86 @@ describe("@unfurl/sdk UnfurlSession", () => {
     session.moveFocusSpatial("RIGHT");
     expect(session.getSnapshot().selectedNodeId).not.toBe(asFqn("web"));
     expect(changes.length).toBeGreaterThan(2);
+
+    session.destroy();
+  });
+
+  test("supports Blast Radius cycling, Path Unfurl, Visual Diff navigation, SVG export, and #trace URL sync", async () => {
+    const model = makeSdkModel();
+    const session = new UnfurlSession({ syncUrlHash: false, keyboardScope: "none" });
+    await session.loadModel(model);
+
+    // 1. Blast Radius cycles downstream -> upstream -> both -> off
+    await session.cycleBlastRadius("web");
+    expect(session.getSnapshot().state.trace).toEqual({
+      kind: "blast-radius",
+      nodeId: asFqn("web"),
+      direction: "downstream",
+      maxHops: 2,
+    });
+    await session.setBlastMaxHops(3);
+    expect(session.getSnapshot().state.trace).toEqual({
+      kind: "blast-radius",
+      nodeId: asFqn("web"),
+      direction: "downstream",
+      maxHops: 3,
+    });
+    await session.cycleBlastRadius("web");
+    expect(session.getSnapshot().state.trace?.kind).toBe("blast-radius");
+    await session.cycleBlastRadius("web");
+    await session.cycleBlastRadius("web");
+    expect(session.getSnapshot().state.trace).toBeNull();
+
+    // 2. Path Unfurl from web -> pay.gateway expands core and pay automatically
+    const pathRes = await session.applyPathTrace("web", "pay.gateway");
+    expect(pathRes.reachable).toBe(true);
+    expect(session.getSnapshot().state.expandedIds.has(asFqn("core"))).toBe(true);
+    expect(session.getSnapshot().state.expandedIds.has(asFqn("pay"))).toBe(true);
+
+    // 3. Headless SVG export works from session
+    const svg = session.exportSvg({ title: "SDK Export" });
+    expect(svg).not.toBeNull();
+    expect(svg!.startsWith("<svg ")).toBe(true);
+    expect(svg!).toContain("Payment Gateway");
+
+    // 4. Visual Diff mode & jumpToChangedNode
+    const headModel: ArchModel = {
+      ...model,
+      elements: {
+        ...model.elements,
+        [asFqn("core.api")]: {
+          ...model.elements[asFqn("core.api")]!,
+          technology: "Rust",
+        },
+      },
+    };
+    const overlay = await session.loadDiffModels(model, headModel);
+    expect(overlay.summary.modified).toBe(1);
+    const jumped = await session.jumpToChangedNode();
+    expect(jumped).toBe(asFqn("core.api"));
+    await session.setDiffOnlyChanges(true);
+    expect(session.getSnapshot().state.diffOnlyChanges).toBe(true);
+    await session.clearDiff();
+    expect(session.getSnapshot().diffOverlay).toBeNull();
+
+    // 5. #trace= & #diffonly=1 URL round-trip
+    const hash = serializeUnfurlStateToHash({
+      expandedIds: new Set([asFqn("core")]),
+      rootScope: null,
+      spotlightId: null,
+      trace: { kind: "path", fromId: asFqn("web"), toId: asFqn("pay.gateway") },
+      diffOnlyChanges: true,
+      direction: "RIGHT",
+    });
+    expect(hash).toContain("trace=");
+    expect(hash).toContain("diffonly=1");
+    const parsed = parseHashToUnfurlState(hash);
+    expect(parsed.trace).toEqual({
+      kind: "path",
+      fromId: asFqn("web"),
+      toId: asFqn("pay.gateway"),
+    });
+    expect(parsed.diffOnlyChanges).toBe(true);
 
     session.destroy();
   });

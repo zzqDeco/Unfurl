@@ -589,3 +589,244 @@ body,
   gap: 3px;
   flex-shrink: 0;
 }
+
+.ws-switcher-label {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-menu-item {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-menu-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ws-menu-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.diff-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.diff-count-added {
+  color: #34d399;
+  font-weight: 600;
+}
+
+.diff-count-modified {
+  color: #fbbf24;
+  font-weight: 600;
+}
+
+.diff-count-removed {
+  color: #fb7185;
+  font-weight: 600;
+}
+
+[data-theme="light"] .diff-count-added {
+  color: #059669;
+}
+
+[data-theme="light"] .diff-count-modified {
+  color: #d97706;
+}
+
+[data-theme="light"] .diff-count-removed {
+  color: #e11d48;
+}
+
+.trace-status-bar {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  height: 36px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  z-index: 26;
+  font-size: 12px;
+  max-width: calc(100vw - 320px);
+}
+
+.trace-pill-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.trace-pill-value {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hop-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.hop-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 48px;
+  text-align: center;
+}
+
+.export-modal {
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.export-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.export-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.segmented-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.export-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-hover);
+}
+
+.path-endpoints-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  flex-wrap: wrap;
+}
+
+.path-unreachable-banner {
+  margin: 0 6px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #fb7185;
+  background: rgba(251, 113, 133, 0.1);
+  border: 1px solid rgba(251, 113, 133, 0.25);
+}
+
+.inspector-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.diff-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.diff-badge-added {
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.14);
+}
+
+.diff-badge-modified {
+  color: #fbbf24;
+  background: rgba(251, 191, 36, 0.14);
+}
+
+.diff-badge-removed {
+  color: #fb7185;
+  background: rgba(251, 113, 133, 0.14);
+}
+
+.inspector-source-loc {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: var(--surface-hover);
+  word-break: break-all;
+}
+
+.inspector-diff-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--surface-hover);
+}
+
+.diff-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.diff-field-name {
+  color: var(--text-muted);
+}
+
+.diff-field-before {
+  color: #fb7185;
+  text-decoration: line-through;
+}
+
+.diff-field-after {
+  color: #34d399;
+}

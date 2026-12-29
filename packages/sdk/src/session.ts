@@ -1,6 +1,8 @@
 import {
   asFqn,
+  type ArchDiffOverlay,
   type ArchModel,
+  type BlastDirection,
   type CameraState,
   type FocalAnchorKind,
   type FocalAnchorRequest,
@@ -10,6 +12,8 @@ import {
   type LayoutScene,
   type Point,
   type Rect,
+  type SourceLocation,
+  type TraceSpec,
   type UnfurlState,
 } from "@unfurl/contracts";
 import {
@@ -17,7 +21,10 @@ import {
   computeFocalCameraCompensation,
 } from "@unfurl/layout/camera";
 import {
+  computeArchDiff,
+  computeAtomicTrace,
   computeEdgeUnfurlExpansion,
+  computePathUnfurlExpansion,
   computeRevealNodeExpansion,
   computeSubtreeExpansion,
   diffFrontierLineage,
@@ -25,10 +32,12 @@ import {
 } from "@unfurl/projection";
 import {
   findSpatialNeighbor,
+  renderSceneToSvg,
   UnfurlCanvasController,
   type CanvasThemeMode,
   type KeyboardScope,
   type SpatialDirection,
+  type SvgExportOptions,
 } from "@unfurl/renderer";
 import {
   CoalescingLayoutClient,
@@ -43,10 +52,14 @@ export type ShortcutHostAction =
   | "search"
   | "views"
   | "help"
-  | "toggle-inspector";
+  | "toggle-inspector"
+  | "export"
+  | "path-trace"
+  | "jump-source";
 
 export interface UnfurlSessionSnapshot {
   readonly model: ArchModel | null;
+  readonly diffOverlay: ArchDiffOverlay | null;
   readonly state: UnfurlState;
   readonly frontier: FrontierGraph | null;
   readonly scene: LayoutScene | null;
@@ -72,16 +85,21 @@ export interface UnfurlSessionOptions {
    * - `new UnfurlSession()` defaults to `"element"`.
    */
   readonly keyboardScope?: KeyboardScope;
-  /** Enable built-in pure-keyboard shortcuts (`H/J/K/L`, `Enter`, `C`, `E`, `F`, `S`, `D`, `T`, etc.). Defaults to `true` unless `keyboardScope === "none"`. */
+  /** Enable built-in pure-keyboard shortcuts (`H/J/K/L`, `Enter`, `C`, `E`, `F`, `S`, `A`, `P`, `X`, `D`, `T`, etc.). Defaults to `true` unless `keyboardScope === "none"`. */
   readonly shortcuts?: boolean;
-  /** Sync expanded/scope/spotlight/direction state to `window.location.hash`. Defaults to `false` for embed safety. */
+  /** Sync expanded/scope/spotlight/trace/direction state to `window.location.hash`. Defaults to `false` for embed safety. */
   readonly syncUrlHash?: boolean;
   /** Optional Web Worker (or factory) for off-main-thread ELK layout; defaults to zero-config lazy coalesced layout. */
   readonly worker?: WorkerSource;
   /** Optional predicate returning `true` when host overlays/modals should temporarily suppress graph shortcuts. */
   readonly isShortcutBlocked?: (event: KeyboardEvent) => boolean;
-  /** Optional callback for host UI actions triggered by `/`, `⌘K`, `V`, `?`, and `I`. */
+  /** Optional callback for host UI actions triggered by `/`, `⌘K`, `V`, `?`, `I`, `X`, `P`, and `G`. */
   readonly onShortcutAction?: (action: ShortcutHostAction) => void;
+  /** Optional callback invoked when user jumps to a node or edge's source file location (`G` or Inspector button). */
+  readonly onJumpToSource?: (
+    location: SourceLocation,
+    targetId: string,
+  ) => void;
   /** Optional listener invoked whenever session state updates. */
   readonly onChange?: (snapshot: UnfurlSessionSnapshot) => void;
 }
@@ -99,6 +117,8 @@ function createInitialState(
           expandedIds: new Set<Fqn>(),
           rootScope: null,
           spotlightId: null,
+          trace: null,
+          diffOnlyChanges: false,
           direction: "RIGHT",
         };
   if (!initial) return base;
@@ -112,8 +132,26 @@ function createInitialState(
       initial.spotlightId !== undefined
         ? initial.spotlightId
         : base.spotlightId,
+    trace: initial.trace !== undefined ? initial.trace : base.trace,
+    diffOnlyChanges:
+      initial.diffOnlyChanges !== undefined
+        ? initial.diffOnlyChanges
+        : base.diffOnlyChanges,
     direction: initial.direction ?? base.direction,
   };
+}
+
+function pruneTraceForModel(
+  model: ArchModel,
+  trace: TraceSpec | null | undefined,
+): TraceSpec | null {
+  if (!trace) return null;
+  if (trace.kind === "spotlight" || trace.kind === "blast-radius") {
+    return model.elements[trace.nodeId] ? trace : null;
+  }
+  return model.elements[trace.fromId] && model.elements[trace.toId]
+    ? trace
+    : null;
 }
 
 /**
@@ -129,12 +167,18 @@ export class UnfurlSession {
   private readonly syncUrlHash: boolean;
   private readonly isShortcutBlocked?: (event: KeyboardEvent) => boolean;
   private readonly onShortcutAction?: (action: ShortcutHostAction) => void;
+  private readonly onJumpToSource?: (
+    location: SourceLocation,
+    targetId: string,
+  ) => void;
 
   private controller: UnfurlCanvasController | null = null;
   private ownsController = false;
   private shortcutTarget: EventTarget | null = null;
 
   private model: ArchModel | null = null;
+  private headModelForDiff: ArchModel | null = null;
+  private diffOverlay: ArchDiffOverlay | null = null;
   private state: UnfurlState;
   private frontier: FrontierGraph | null = null;
   private scene: LayoutScene | null = null;
@@ -161,6 +205,7 @@ export class UnfurlSession {
     this.theme = options.theme ?? "dark";
     this.isShortcutBlocked = options.isShortcutBlocked;
     this.onShortcutAction = options.onShortcutAction;
+    this.onJumpToSource = options.onJumpToSource;
     this.state = createInitialState(this.syncUrlHash, options.initialState);
     this.layoutClient = new CoalescingLayoutClient(options.worker ?? false);
 
@@ -177,6 +222,7 @@ export class UnfurlSession {
   private makeSnapshot(): UnfurlSessionSnapshot {
     return {
       model: this.model,
+      diffOverlay: this.diffOverlay,
       state: this.state,
       frontier: this.frontier,
       scene: this.scene,
@@ -364,8 +410,8 @@ export class UnfurlSession {
         this.selectEdge(null, null);
       } else if (this.selectedNodeId) {
         this.selectNode(null);
-      } else if (this.state.spotlightId) {
-        void this.toggleSpotlight(null);
+      } else if (this.state.trace || this.state.spotlightId) {
+        void this.clearTrace();
       }
       return;
     }
@@ -393,6 +439,49 @@ export class UnfurlSession {
       e.preventDefault();
       this.onShortcutAction("toggle-inspector");
       return;
+    }
+    if (lower === "x" && this.onShortcutAction) {
+      e.preventDefault();
+      this.onShortcutAction("export");
+      return;
+    }
+    if (lower === "p" && this.onShortcutAction) {
+      e.preventDefault();
+      this.onShortcutAction("path-trace");
+      return;
+    }
+    if (lower === "a") {
+      if (this.selectedNodeId) {
+        e.preventDefault();
+        void this.cycleBlastRadius(this.selectedNodeId);
+        return;
+      }
+      if (this.state.trace?.kind === "blast-radius") {
+        e.preventDefault();
+        void this.clearTrace();
+        return;
+      }
+    }
+    if (lower === "m" && this.diffOverlay) {
+      e.preventDefault();
+      void this.setDiffOnlyChanges(!this.state.diffOnlyChanges);
+      return;
+    }
+    if (lower === "n" && this.diffOverlay) {
+      e.preventDefault();
+      void this.jumpToChangedNode(e.shiftKey);
+      return;
+    }
+    if (lower === "g") {
+      if (this.jumpToSelectedSource()) {
+        e.preventDefault();
+        return;
+      }
+      if (this.onShortcutAction) {
+        e.preventDefault();
+        this.onShortcutAction("jump-source");
+        return;
+      }
     }
 
     if (key === "Tab") {
@@ -540,6 +629,41 @@ export class UnfurlSession {
     model: ArchModel,
     warning: string | null = null,
   ): Promise<void> {
+    this.diffOverlay = null;
+    this.headModelForDiff = null;
+    await this.loadInternalModel(model, warning);
+  }
+
+  async loadDiffModels(
+    baseModel: ArchModel,
+    headModel: ArchModel,
+    warning: string | null = null,
+  ): Promise<ArchDiffOverlay> {
+    const diffRes = computeArchDiff(baseModel, headModel);
+    this.headModelForDiff = headModel;
+    this.diffOverlay = diffRes.diff;
+    await this.loadInternalModel(diffRes.mergedModel, warning, true);
+    return diffRes.diff;
+  }
+
+  async clearDiff(): Promise<void> {
+    if (!this.diffOverlay) return;
+    const restored = this.headModelForDiff;
+    this.diffOverlay = null;
+    this.headModelForDiff = null;
+    this.state = { ...this.state, diffOnlyChanges: false };
+    if (restored) {
+      await this.loadInternalModel(restored, this.warning, true);
+    } else {
+      await this.recompute(null, false);
+    }
+  }
+
+  private async loadInternalModel(
+    model: ArchModel,
+    warning: string | null = null,
+    forceFit = false,
+  ): Promise<void> {
     const isFirstLoad = this.model === null;
     this.model = model;
     this.warning = warning;
@@ -552,6 +676,11 @@ export class UnfurlSession {
         pruned.add(id);
       }
     }
+    const prunedTrace = pruneTraceForModel(model, this.state.trace);
+    const prunedSpotlight =
+      this.state.spotlightId && model.elements[this.state.spotlightId]
+        ? this.state.spotlightId
+        : null;
     this.state = {
       ...this.state,
       expandedIds: pruned,
@@ -559,13 +688,12 @@ export class UnfurlSession {
         this.state.rootScope && model.elements[this.state.rootScope]
           ? this.state.rootScope
           : null,
-      spotlightId:
-        this.state.spotlightId && model.elements[this.state.spotlightId]
-          ? this.state.spotlightId
-          : null,
+      spotlightId: prunedSpotlight,
+      trace: prunedTrace,
+      diffOnlyChanges: this.diffOverlay ? Boolean(this.state.diffOnlyChanges) : false,
     };
 
-    await this.recompute(null, isFirstLoad);
+    await this.recompute(null, isFirstLoad || forceFit);
   }
 
   async applyHash(hash: string): Promise<void> {
@@ -580,6 +708,11 @@ export class UnfurlSession {
         pruned.add(id);
       }
     }
+    const prunedTrace = pruneTraceForModel(this.model, parsed.trace);
+    const prunedSpotlight =
+      parsed.spotlightId && this.model.elements[parsed.spotlightId]
+        ? parsed.spotlightId
+        : null;
     this.state = {
       ...parsed,
       expandedIds: pruned,
@@ -587,10 +720,9 @@ export class UnfurlSession {
         parsed.rootScope && this.model.elements[parsed.rootScope]
           ? parsed.rootScope
           : null,
-      spotlightId:
-        parsed.spotlightId && this.model.elements[parsed.spotlightId]
-          ? parsed.spotlightId
-          : null,
+      spotlightId: prunedSpotlight,
+      trace: prunedTrace,
+      diffOnlyChanges: this.diffOverlay ? Boolean(parsed.diffOnlyChanges) : false,
     };
     this.selectedEdgeId = null;
     this.selectedEdgeAnchor = null;
@@ -613,7 +745,11 @@ export class UnfurlSession {
     const prevFrontier = this.frontier;
     const prevScene = this.scene;
 
-    const nextFrontier = projectFrontier(this.model, this.state);
+    const nextFrontier = projectFrontier(
+      this.model,
+      this.state,
+      this.diffOverlay,
+    );
     const lineage = diffFrontierLineage(this.model, prevFrontier, nextFrontier);
     this.frontier = nextFrontier;
     this.syncHash();
@@ -987,8 +1123,194 @@ export class UnfurlSession {
   async toggleSpotlight(nodeId: string | null): Promise<void> {
     const fqn = nodeId !== null ? asFqn(nodeId) : null;
     const nextSpot = this.state.spotlightId === fqn ? null : fqn;
-    this.state = { ...this.state, spotlightId: nextSpot };
+    this.state = {
+      ...this.state,
+      spotlightId: nextSpot,
+      trace: nextSpot ? { kind: "spotlight", nodeId: nextSpot } : null,
+    };
     await this.recompute(null, false);
+  }
+
+  async setTrace(trace: TraceSpec | null): Promise<void> {
+    if (!this.model && trace !== null) return;
+    const validTrace = this.model ? pruneTraceForModel(this.model, trace) : null;
+    this.state = {
+      ...this.state,
+      trace: validTrace,
+      spotlightId: validTrace?.kind === "spotlight" ? validTrace.nodeId : null,
+    };
+    await this.recompute(null, false);
+  }
+
+  async clearTrace(): Promise<void> {
+    if (!this.state.trace && !this.state.spotlightId) return;
+    this.state = {
+      ...this.state,
+      trace: null,
+      spotlightId: null,
+    };
+    await this.recompute(null, false);
+  }
+
+  async cycleBlastRadius(nodeId?: string | null): Promise<void> {
+    const rawId = nodeId ?? this.selectedNodeId;
+    if (!rawId || !this.model) return;
+    const fqn = asFqn(rawId);
+    if (!this.model.elements[fqn]) return;
+
+    const cur = this.state.trace;
+    let nextTrace: TraceSpec | null;
+    if (cur?.kind === "blast-radius" && cur.nodeId === fqn) {
+      const order: readonly BlastDirection[] = [
+        "downstream",
+        "upstream",
+        "both",
+      ];
+      const idx = order.indexOf(cur.direction);
+      const nextDir = order[idx + 1];
+      nextTrace = nextDir
+        ? {
+            kind: "blast-radius",
+            nodeId: fqn,
+            direction: nextDir,
+            maxHops: cur.maxHops,
+          }
+        : null;
+    } else {
+      nextTrace = {
+        kind: "blast-radius",
+        nodeId: fqn,
+        direction: "downstream",
+        maxHops: 2,
+      };
+    }
+
+    this.state = {
+      ...this.state,
+      trace: nextTrace,
+      spotlightId: null,
+    };
+    await this.recompute(null, false);
+  }
+
+  async setBlastMaxHops(hops: number): Promise<void> {
+    const cur = this.state.trace;
+    if (cur?.kind !== "blast-radius") return;
+    const clamped = Math.min(8, Math.max(1, Math.round(hops)));
+    if (clamped === cur.maxHops) return;
+    this.state = {
+      ...this.state,
+      trace: { ...cur, maxHops: clamped },
+    };
+    await this.recompute(null, false);
+  }
+
+  async applyPathTrace(
+    fromId: string,
+    toId: string,
+    options: { readonly autoUnfurl?: boolean } = {},
+  ): Promise<{ readonly reachable: boolean; readonly nodeCount: number }> {
+    if (!this.model) return { reachable: false, nodeCount: 0 };
+    const fromFqn = asFqn(fromId);
+    const toFqn = asFqn(toId);
+    if (!this.model.elements[fromFqn] || !this.model.elements[toFqn]) {
+      return { reachable: false, nodeCount: 0 };
+    }
+
+    const traceSpec: TraceSpec = {
+      kind: "path",
+      fromId: fromFqn,
+      toId: toFqn,
+    };
+    const atomicResult = computeAtomicTrace(this.model, traceSpec);
+    const reachable = Boolean(atomicResult.pathFound);
+
+    this.pushUndo();
+    const shouldUnfurl = options.autoUnfurl !== false;
+    const nextExpanded =
+      shouldUnfurl && reachable
+        ? computePathUnfurlExpansion(
+            this.model,
+            this.state.expandedIds,
+            fromFqn,
+            toFqn,
+          )
+        : this.state.expandedIds;
+
+    let nextScope = this.state.rootScope;
+    if (
+      nextScope &&
+      ((fromFqn !== nextScope && !fromFqn.startsWith(`${nextScope}.`)) ||
+        (toFqn !== nextScope && !toFqn.startsWith(`${nextScope}.`)))
+    ) {
+      nextScope = null;
+    }
+
+    this.state = {
+      ...this.state,
+      rootScope: nextScope,
+      expandedIds: nextExpanded,
+      spotlightId: null,
+      trace: traceSpec,
+    };
+    this.selectedEdgeId = null;
+    this.selectedEdgeAnchor = null;
+    await this.recompute(null, shouldUnfurl && reachable);
+    return {
+      reachable,
+      nodeCount: atomicResult.nodeRoles.size,
+    };
+  }
+
+  async setDiffOnlyChanges(onlyChanges: boolean): Promise<void> {
+    if (!this.diffOverlay) return;
+    if (Boolean(this.state.diffOnlyChanges) === onlyChanges) return;
+    this.state = { ...this.state, diffOnlyChanges: onlyChanges };
+    await this.recompute(null, false);
+  }
+
+  async jumpToChangedNode(reverse = false): Promise<Fqn | null> {
+    const ids = this.diffOverlay?.changedNodeIds ?? [];
+    if (ids.length === 0) return null;
+    const curIdx = this.selectedNodeId ? ids.indexOf(this.selectedNodeId) : -1;
+    const nextIdx =
+      curIdx === -1
+        ? reverse
+          ? ids.length - 1
+          : 0
+        : (curIdx + (reverse ? -1 : 1) + ids.length) % ids.length;
+    const targetId = ids[nextIdx];
+    if (!targetId) return null;
+    await this.revealAndFocusNode(targetId);
+    return targetId;
+  }
+
+  exportSvg(options: SvgExportOptions = {}): string | null {
+    if (!this.scene) return null;
+    return renderSceneToSvg(this.scene, {
+      theme: this.theme,
+      ...options,
+    });
+  }
+
+  jumpToSelectedSource(): boolean {
+    if (!this.model || !this.onJumpToSource) return false;
+    if (this.selectedNodeId) {
+      const loc = this.model.elements[this.selectedNodeId]?.sourceLocation;
+      if (loc) {
+        this.onJumpToSource(loc, this.selectedNodeId);
+        return true;
+      }
+    }
+    if (this.selectedEdgeId && this.frontier) {
+      const edge = this.frontier.edges.find((e) => e.id === this.selectedEdgeId);
+      const loc = edge?.atomicRelations.find((r) => r.sourceLocation)?.sourceLocation;
+      if (loc) {
+        this.onJumpToSource(loc, this.selectedEdgeId);
+        return true;
+      }
+    }
+    return false;
   }
 
   async setDirection(direction: LayoutDirection): Promise<void> {
@@ -1004,6 +1326,7 @@ export class UnfurlSession {
       ...this.state,
       expandedIds: new Set(),
       spotlightId: null,
+      trace: null,
     };
     this.selectedEdgeId = null;
     this.selectedEdgeAnchor = null;
@@ -1020,6 +1343,7 @@ export class UnfurlSession {
       rootScope: preset.rootScope,
       expandedIds: new Set(preset.expandedIds),
       spotlightId: null,
+      trace: null,
     };
     this.selectedEdgeId = null;
     this.selectedEdgeAnchor = null;

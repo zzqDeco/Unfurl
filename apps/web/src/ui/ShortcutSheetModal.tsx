@@ -35,20 +35,25 @@ const SHORTCUT_GROUPS: ReadonlyArray<{
     ],
   },
   {
-    title: "Unfurl & Edge Exploration",
+    title: "Unfurl, Trace & Diff Analysis",
     rows: [
       { keys: ["Enter", "O"], label: "Unfurl / Refurl node (or edge endpoints)" },
       { keys: ["⌥", "Enter"], label: "Recursively unfurl subtree" },
       { keys: ["C", "⇧C"], label: "Collapse current / Collapse all" },
       { keys: ["E", "⇧E"], label: "Cycle edges → Enter to unfurl endpoints" },
       { keys: ["S"], label: "Toggle 1-Hop Spotlight" },
+      { keys: ["A"], label: "Cycle multi-hop Blast Radius (→ / ← / ↔)" },
+      { keys: ["P"], label: "Atomic Path Trace & Path Unfurl" },
+      { keys: ["M", "N", "⇧N"], label: "Diff: Only Changes · Next / Prev change" },
     ],
   },
   {
-    title: "Search, Views & Workspace",
+    title: "Search, Export & Workspace",
     rows: [
       { keys: ["/", "⌘K"], label: "Jump & unfurl to any element" },
       { keys: ["V"], label: "Open Views menu (↑↓ / 1–9 / ↵)" },
+      { keys: ["X"], label: "Export Vector SVG / 2× PNG" },
+      { keys: ["G"], label: "Jump to source file (in IDE / VS Code)" },
       { keys: ["⌘", "Enter"], label: "Focus container as root scope" },
       { keys: ["⌫"], label: "Exit scope one level up" },
       { keys: ["D", "T", "I"], label: "Direction · Theme · Inspector" },

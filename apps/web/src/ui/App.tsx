@@ -4,9 +4,12 @@ import { UnfurlCanvasController } from "@unfurl/renderer";
 import { UnfurlStore } from "../state/unfurl-store.ts";
 import { CommandSearchModal } from "./CommandSearchModal.tsx";
 import { EdgeUnfurlPopover } from "./EdgeUnfurlPopover.tsx";
+import { ExportModal } from "./ExportModal.tsx";
 import { NodeInspectorHud } from "./NodeInspectorHud.tsx";
+import { PathTraceModal } from "./PathTraceModal.tsx";
 import { ShortcutSheetModal } from "./ShortcutSheetModal.tsx";
 import { TopBarHud } from "./TopBarHud.tsx";
+import { TraceStatusBar } from "./TraceStatusBar.tsx";
 
 const defaultStore = new UnfurlStore();
 
@@ -39,9 +42,36 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
     };
   }, [store]);
 
-  // Fetch ArchModel + subscribe to live .c4 updates (Vite HMR or CLI WebSocket)
+  // Load static bundle (offline/Pages) OR fetch ArchModel + subscribe to live updates
   useEffect(() => {
     let active = true;
+
+    if (typeof window !== "undefined" && window.__UNFURL_STATIC_BUNDLE__) {
+      void store.initStaticBundle(window.__UNFURL_STATIC_BUNDLE__);
+      return () => {
+        active = false;
+      };
+    }
+
+    async function applyPayload(payload: {
+      model?: ArchModel;
+      baseModel?: ArchModel | null;
+      warning?: string | null;
+      error?: string;
+    }) {
+      if (!active) return;
+      if (payload.model && payload.baseModel) {
+        await store.loadDiffModels(
+          payload.baseModel,
+          payload.model,
+          payload.warning ?? null,
+        );
+      } else if (payload.model) {
+        await store.loadModel(payload.model, payload.warning ?? null);
+      } else {
+        store.setError(payload.error ?? "No model payload returned");
+      }
+    }
 
     async function fetchInitial() {
       try {
@@ -51,15 +81,11 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
         }
         const payload = (await res.json()) as {
           model?: ArchModel;
+          baseModel?: ArchModel | null;
           warning?: string | null;
           error?: string;
         };
-        if (!active) return;
-        if (payload.model) {
-          await store.loadModel(payload.model, payload.warning ?? null);
-        } else {
-          store.setError(payload.error ?? "No model payload returned");
-        }
+        await applyPayload(payload);
       } catch (err) {
         if (!active) return;
         store.setError(err instanceof Error ? err.message : String(err));
@@ -71,9 +97,13 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
     if (import.meta.hot) {
       import.meta.hot.on(
         "unfurl:model-update",
-        (data: { model: ArchModel; warning?: string | null }) => {
+        (data: {
+          model: ArchModel;
+          baseModel?: ArchModel | null;
+          warning?: string | null;
+        }) => {
           if (active && data?.model) {
-            void store.loadModel(data.model, data.warning ?? null);
+            void applyPayload(data);
           }
         },
       );
@@ -86,6 +116,7 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
 
     const connectWs = () => {
       if (!active || import.meta.hot || typeof window === "undefined") return;
+      if (window.location.protocol === "file:") return;
       try {
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
         const socket = new WebSocket(`${proto}//${window.location.host}/api/ws`);
@@ -102,10 +133,11 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
             const msg = JSON.parse(String(event.data)) as {
               type?: string;
               model?: ArchModel;
+              baseModel?: ArchModel | null;
               warning?: string | null;
             };
             if (active && msg.type === "model:update" && msg.model) {
-              void store.loadModel(msg.model, msg.warning ?? null);
+              void applyPayload(msg);
             }
           } catch {
             // Ignore malformed messages
@@ -155,7 +187,7 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
       }
 
       // Let open modals handle their own keystrokes except Esc & ?
-      if (snap.cmdKOpen) {
+      if (snap.cmdKOpen || snap.pathTraceOpen || snap.exportOpen) {
         return;
       }
 
@@ -211,13 +243,13 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
           store.selectEdge(null, null);
         } else if (snap.selectedNodeId) {
           store.selectNode(null);
-        } else if (snap.state.spotlightId) {
-          void store.toggleSpotlight(null);
+        } else if (snap.state.trace || snap.state.spotlightId) {
+          void store.clearTrace();
         }
         return;
       }
 
-      // Search (/) & Shortcuts (?) & Views (V)
+      // Search (/) & Shortcuts (?) & Views (V) & Path Trace (P) & Export (X)
       if (key === "/") {
         e.preventDefault();
         store.setCmdKOpen(true);
@@ -231,6 +263,38 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
       if (lower === "v" && (snap.model?.presets.length ?? 0) > 0) {
         e.preventDefault();
         store.setViewsOpen(true);
+        return;
+      }
+      if (lower === "p") {
+        e.preventDefault();
+        store.setPathTraceOpen(true);
+        return;
+      }
+      if (lower === "x") {
+        e.preventDefault();
+        store.setExportOpen(true);
+        return;
+      }
+      if (lower === "a") {
+        if (snap.selectedNodeId) {
+          e.preventDefault();
+          void store.cycleBlastRadius(snap.selectedNodeId);
+          return;
+        }
+        if (snap.state.trace?.kind === "blast-radius") {
+          e.preventDefault();
+          void store.clearTrace();
+          return;
+        }
+      }
+      if (lower === "m" && snap.diffOverlay) {
+        e.preventDefault();
+        void store.setDiffOnlyChanges(!snap.state.diffOnlyChanges);
+        return;
+      }
+      if (lower === "n" && snap.diffOverlay) {
+        e.preventDefault();
+        void store.jumpToChangedNode(e.shiftKey);
         return;
       }
 
@@ -387,9 +451,12 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
       />
 
       <TopBarHud snapshot={snapshot} store={store} />
+      <TraceStatusBar snapshot={snapshot} store={store} />
       <EdgeUnfurlPopover snapshot={snapshot} store={store} />
       <NodeInspectorHud snapshot={snapshot} store={store} />
       <CommandSearchModal snapshot={snapshot} store={store} />
+      <PathTraceModal snapshot={snapshot} store={store} />
+      <ExportModal snapshot={snapshot} store={store} />
       <ShortcutSheetModal snapshot={snapshot} store={store} />
 
       {snapshot.error && (
