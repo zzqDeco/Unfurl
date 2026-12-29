@@ -15,7 +15,7 @@
 - **自研 120fps Canvas 2D 变形引擎**：可随时打断的解析解临界阻尼弹簧、20 点弧长重采样连线拉链分叉动画（Unzip/Zip）、`rbush` 空间索引拾取与 3 级语义缩放 LOD。
 - **全局深搜（`Cmd+K`）与 URL 现场分享**：搜索任意深层未展开组件，回车自动沿祖先链一路原地展开并定位；展开状态实时同步到 URL Hash。
 
-## 快速开始
+## 快速开始（独立工作台 & CLI）
 
 ```bash
 bun install
@@ -27,6 +27,33 @@ bun run dev
 bun run build
 bun run unfurl ./examples/ecommerce-platform --port 4321
 ```
+
+## 作为库嵌入你的项目（`@zzqdeco/unfurl`）
+
+Unfurl 的核心渲染、切面投影与增量布局引擎同时打包为框架无关的标准 ESM + `.d.ts` SDK（零 React 依赖，可嵌入 React / Vue / Svelte / 原生页面 / VS Code Webview / Electron / Tauri）：
+
+```bash
+# 通过 npm 安装（发布后）或直接从 GitHub Release .tgz 安装：
+npm install @zzqdeco/unfurl
+# 或直接安装 Release 压缩包（无需 npm 账号）：
+bun add https://github.com/zzqDeco/Unfurl/releases/download/v0.2.0/zzqdeco-unfurl-0.2.0.tgz
+```
+
+```ts
+import { mountUnfurl } from "@zzqdeco/unfurl";
+
+const diagram = mountUnfurl(canvasElement, {
+  theme: "dark",
+  keyboardScope: "element", // 仅当画布获得焦点时响应键盘流，绝不抢占宿主页面快捷键
+  syncUrlHash: false,
+});
+
+await diagram.loadModel(archModel); // 支持 @zzqdeco/unfurl-c4-loader 编译结果或任意 ArchModel JSON
+await diagram.unfurl("mall");
+// diagram.destroy() 一键释放所有事件与布局资源
+```
+
+本地可通过 `bun run build:packages && bun run smoke:packages` 构建并在隔离外部项目中验证 `.js` / `.d.ts` / `.tgz` 产物。
 
 ## 快捷键与纯键盘工作流
 

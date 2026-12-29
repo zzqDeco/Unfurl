@@ -57,13 +57,14 @@ jobs:
       - name: Run full verification matrix
         run: bun run check
 
-      - name: Package release archive
+      - name: Package release archive & installable SDK tarballs
         env:
           VERSION: ${{ steps.check.outputs.version }}
         run: |
           mkdir -p dist-release
           tar -czf "dist-release/unfurl-${VERSION}-web.tar.gz" -C apps/web/dist .
-          (cd dist-release && sha256sum "unfurl-${VERSION}-web.tar.gz" > SHA256SUMS.txt)
+          cp dist-packages/*.tgz dist-release/
+          (cd dist-release && sha256sum *.tar.gz *.tgz > SHA256SUMS.txt)
 
       - uses: actions/upload-artifact@v4
         with:
@@ -76,6 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -98,3 +100,12 @@ jobs:
             --verify-tag \
             --title "Unfurl $VERSION" \
             --generate-notes
+
+      - name: Publish packages to npm (opt-in via ENABLE_NPM_PUBLISH=true)
+        if: ${{ vars.ENABLE_NPM_PUBLISH == 'true' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for tgz in dist-release/*.tgz; do
+            npm publish "$tgz" --provenance --access public
+          done

@@ -374,4 +374,124 @@ test.describe("Unfurl In-Place Expanding Canvas", () => {
 
     expect(errors).toEqual([]);
   });
+
+  test("isolates keyboard events to focused canvas when mounted via mountUnfurl({ keyboardScope: 'element' })", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        errors.push(msg.text());
+      }
+    });
+
+    await page.goto("/");
+    await waitForCanvasReady(page);
+
+    // Mount a secondary embedded canvas using keyboardScope: 'element' plus an outside host button
+    await page.evaluate(async () => {
+      const api = (window as unknown as {
+        __UNFURL_TEST_API__: {
+          getModel: () => unknown;
+          mountEmbedded: (
+            canvas: HTMLCanvasElement,
+            model: unknown,
+            keyboardScope?: "element" | "window" | "none",
+          ) => {
+            waitForIdle: () => Promise<void>;
+            getCamera: () => { panX: number; panY: number; zoom: number } | null;
+            getSnapshot: () => {
+              selectedNodeId: string | null;
+              state: { expandedIds: Set<string> };
+            };
+            destroy: () => void;
+          };
+        };
+      }).__UNFURL_TEST_API__;
+
+      const hostBtn = document.createElement("button");
+      hostBtn.id = "host-outside-btn";
+      hostBtn.textContent = "Host Button";
+      hostBtn.style.cssText =
+        "position:fixed;top:12px;left:12px;z-index:9999;width:100px;height:32px;";
+      document.body.appendChild(hostBtn);
+
+      const embeddedCanvas = document.createElement("canvas");
+      embeddedCanvas.id = "embedded-canvas";
+      embeddedCanvas.style.cssText =
+        "position:fixed;bottom:16px;right:16px;width:420px;height:280px;z-index:9999;";
+      document.body.appendChild(embeddedCanvas);
+
+      const session = api.mountEmbedded(
+        embeddedCanvas,
+        api.getModel(),
+        "element",
+      );
+      await session.waitForIdle();
+      (window as unknown as { __EMBED_SESSION__: typeof session }).__EMBED_SESSION__ =
+        session;
+    });
+    await page.waitForTimeout(260);
+
+    // 1. Focus an outside host element -> embedded canvas must IGNORE ArrowRight & Tab
+    await page.locator("#host-outside-btn").focus();
+    const beforeUnfocused = await page.evaluate(() => {
+      const s = (window as unknown as {
+        __EMBED_SESSION__: {
+          getCamera: () => { panX: number; panY: number; zoom: number } | null;
+          getSnapshot: () => { selectedNodeId: string | null };
+        };
+      }).__EMBED_SESSION__;
+      return {
+        cam: s.getCamera(),
+        selected: s.getSnapshot().selectedNodeId,
+        tabIndex: document.getElementById("embedded-canvas")?.tabIndex ?? -1,
+      };
+    });
+    expect(beforeUnfocused.tabIndex).toBe(0);
+
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(80);
+
+    const afterUnfocused = await page.evaluate(() => {
+      const s = (window as unknown as {
+        __EMBED_SESSION__: {
+          getCamera: () => { panX: number; panY: number; zoom: number } | null;
+          getSnapshot: () => { selectedNodeId: string | null };
+        };
+      }).__EMBED_SESSION__;
+      return { cam: s.getCamera(), selected: s.getSnapshot().selectedNodeId };
+    });
+    expect(afterUnfocused.cam!.panX).toBeCloseTo(beforeUnfocused.cam!.panX, 2);
+    expect(afterUnfocused.selected).toBeNull();
+
+    // 2. Focus embedded canvas -> ArrowRight pans embedded camera and Tab focuses a node
+    await page.locator("#embedded-canvas").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(80);
+
+    const afterFocused = await page.evaluate(() => {
+      const s = (window as unknown as {
+        __EMBED_SESSION__: {
+          getCamera: () => { panX: number; panY: number; zoom: number } | null;
+          getSnapshot: () => { selectedNodeId: string | null };
+          destroy: () => void;
+        };
+      }).__EMBED_SESSION__;
+      const res = {
+        cam: s.getCamera(),
+        selected: s.getSnapshot().selectedNodeId,
+      };
+      s.destroy();
+      document.getElementById("embedded-canvas")?.remove();
+      document.getElementById("host-outside-btn")?.remove();
+      return res;
+    });
+    expect(afterFocused.cam!.panX).toBeLessThan(beforeUnfocused.cam!.panX);
+    expect(afterFocused.selected).not.toBeNull();
+    expect(errors).toEqual([]);
+  });
 });

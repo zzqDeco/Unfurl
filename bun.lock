@@ -31,6 +31,7 @@
         "@unfurl/layout": "workspace:*",
         "@unfurl/projection": "workspace:*",
         "@unfurl/renderer": "workspace:*",
+        "@unfurl/sdk": "workspace:*",
         "react": "^19.1.0",
         "react-dom": "^19.1.0",
       },
@@ -79,6 +80,16 @@
       },
       "devDependencies": {
         "@types/rbush": "^4.0.0",
+      },
+    },
+    "packages/sdk": {
+      "name": "@unfurl/sdk",
+      "version": "0.1.0",
+      "dependencies": {
+        "@unfurl/contracts": "workspace:*",
+        "@unfurl/layout": "workspace:*",
+        "@unfurl/projection": "workspace:*",
+        "@unfurl/renderer": "workspace:*",
       },
     },
   },
@@ -326,6 +337,8 @@
     "@unfurl/projection": ["@unfurl/projection@workspace:packages/projection"],
 
     "@unfurl/renderer": ["@unfurl/renderer@workspace:packages/renderer"],
+
+    "@unfurl/sdk": ["@unfurl/sdk@workspace:packages/sdk"],
 
     "@unfurl/web": ["@unfurl/web@workspace:apps/web"],
 

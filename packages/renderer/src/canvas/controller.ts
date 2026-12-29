@@ -12,6 +12,18 @@ import type { SpatialDirection } from "../core/spatial-nav.ts";
 import { Canvas2DPainter } from "./painter.ts";
 import type { CanvasThemeMode } from "./theme.ts";
 
+export type KeyboardScope = "element" | "window" | "none";
+
+export interface CanvasControllerOptions {
+  /**
+   * Controls where keyboard pan (`Arrow*`, `Shift+HJKL`) and `Space` hand-tool listeners attach:
+   * - `"element"`: attaches to the `<canvas>` element itself (recommended for embedded diagrams).
+   * - `"window"`: attaches to `window` (default, suited for full-viewport standalone studio).
+   * - `"none"`: disables built-in canvas keyboard listeners.
+   */
+  readonly keyboardScope?: KeyboardScope;
+}
+
 export interface CanvasControllerCallbacks {
   readonly onSelectNode: (nodeId: Fqn | null) => void;
   readonly onSelectEdge: (edgeId: string | null, anchorScreen: Point | null) => void;
@@ -27,7 +39,10 @@ const MAX_ZOOM = 2.8;
 const PAN_SPEED_PX_PER_SEC = 680;
 const PAN_TURBO_SPEED_PX_PER_SEC = 1450;
 
-function isTypingOrModalTarget(target: EventTarget | null): boolean {
+function isTypingOrModalTarget(
+  target: EventTarget | null,
+  checkStudioModals: boolean,
+): boolean {
   if (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement ||
@@ -35,7 +50,7 @@ function isTypingOrModalTarget(target: EventTarget | null): boolean {
   ) {
     return true;
   }
-  if (typeof document !== "undefined") {
+  if (checkStudioModals && typeof document !== "undefined") {
     if (
       document.querySelector(
         '[data-testid="cmd-k-modal"], [data-testid="views-menu"], [data-testid="shortcut-modal"]',
@@ -70,6 +85,7 @@ export class UnfurlCanvasController {
   private readonly animator = new SceneAnimator();
   private readonly painter = new Canvas2DPainter();
   private readonly callbacks: CanvasControllerCallbacks;
+  private readonly keyboardScope: KeyboardScope;
 
   private rafId: number | null = null;
   private lastTimestamp = 0;
@@ -96,6 +112,7 @@ export class UnfurlCanvasController {
   constructor(
     canvas: HTMLCanvasElement,
     callbacks: CanvasControllerCallbacks,
+    options: CanvasControllerOptions = {},
   ) {
     this.canvas = canvas;
     const context = canvas.getContext("2d");
@@ -104,9 +121,14 @@ export class UnfurlCanvasController {
     }
     this.ctx = context;
     this.callbacks = callbacks;
+    this.keyboardScope = options.keyboardScope ?? "window";
 
     this.handleResize();
     this.bindEvents();
+  }
+
+  getKeyboardScope(): KeyboardScope {
+    return this.keyboardScope;
   }
 
   getCamera(): CameraState {
@@ -323,7 +345,7 @@ export class UnfurlCanvasController {
 
   private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
     this.shiftHeld = e.shiftKey;
-    if (isTypingOrModalTarget(e.target)) {
+    if (isTypingOrModalTarget(e.target, this.keyboardScope === "window")) {
       return;
     }
 
@@ -399,6 +421,9 @@ export class UnfurlCanvasController {
     if (e.button !== 0 && e.button !== 1) return;
     if (e.button === 1) {
       e.preventDefault();
+    }
+    if (this.keyboardScope === "element") {
+      this.canvas.focus({ preventScroll: true });
     }
     this.isPanning = true;
     this.panOverride = this.spaceHeld || e.button === 1;
@@ -542,8 +567,21 @@ export class UnfurlCanvasController {
     this.canvas.addEventListener("pointerup", this.onPointerUp);
     this.canvas.addEventListener("dblclick", this.onDoubleClick);
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
-    window.addEventListener("keydown", this.onWindowKeyDown);
-    window.addEventListener("keyup", this.onWindowKeyUp);
+
+    if (this.keyboardScope === "window") {
+      window.addEventListener("keydown", this.onWindowKeyDown);
+      window.addEventListener("keyup", this.onWindowKeyUp);
+    } else if (this.keyboardScope === "element") {
+      if (this.canvas.tabIndex < 0) {
+        this.canvas.tabIndex = 0;
+      }
+      if (!this.canvas.style.outline) {
+        this.canvas.style.outline = "none";
+      }
+      this.canvas.addEventListener("keydown", this.onWindowKeyDown);
+      this.canvas.addEventListener("keyup", this.onWindowKeyUp);
+      this.canvas.addEventListener("blur", this.onWindowBlur);
+    }
     window.addEventListener("blur", this.onWindowBlur);
 
     if (typeof ResizeObserver !== "undefined") {
@@ -563,8 +601,15 @@ export class UnfurlCanvasController {
     this.canvas.removeEventListener("pointerup", this.onPointerUp);
     this.canvas.removeEventListener("dblclick", this.onDoubleClick);
     this.canvas.removeEventListener("wheel", this.onWheel);
-    window.removeEventListener("keydown", this.onWindowKeyDown);
-    window.removeEventListener("keyup", this.onWindowKeyUp);
+
+    if (this.keyboardScope === "window") {
+      window.removeEventListener("keydown", this.onWindowKeyDown);
+      window.removeEventListener("keyup", this.onWindowKeyUp);
+    } else if (this.keyboardScope === "element") {
+      this.canvas.removeEventListener("keydown", this.onWindowKeyDown);
+      this.canvas.removeEventListener("keyup", this.onWindowKeyUp);
+      this.canvas.removeEventListener("blur", this.onWindowBlur);
+    }
     window.removeEventListener("blur", this.onWindowBlur);
     this.resizeObserver?.disconnect();
   }
