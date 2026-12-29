@@ -15,7 +15,7 @@ Instead of jumping between disconnected static C4 pages when drilling into a sub
 - **Custom 120fps Canvas 2D Morph Engine**: Analytical critically-damped springs (interruptible mid-flight), 20-point arc-length polyline resampling for smooth `1 ↔ N` edge unzip/zip animations, `rbush` spatial indexing, and 3-tier Semantic Zoom LOD.
 - **Deep Search (`Cmd+K`) & URL State Sharing**: Jump to any deeply folded L4 component—Unfurl automatically expands its ancestor chain in place and syncs state to `#exp=...` for instant link sharing.
 
-## Quick Start
+## Quick Start (Standalone Studio & CLI)
 
 ```bash
 bun install
@@ -27,6 +27,33 @@ bun run dev
 bun run build
 bun run unfurl ./examples/ecommerce-platform --port 4321
 ```
+
+## Embed as a Library (`@zzqdeco/unfurl`)
+
+Unfurl's rendering, projection, and incremental layout engine is also packaged as a framework-agnostic ESM + TypeScript SDK (works in React, Vue, Svelte, vanilla HTML, VS Code Webviews, Electron, and Tauri):
+
+```bash
+# Install from npm (once published) or directly from a GitHub Release tarball:
+npm install @zzqdeco/unfurl
+# or zero-registry install from GitHub Releases:
+bun add https://github.com/zzqDeco/Unfurl/releases/download/v0.2.0/zzqdeco-unfurl-0.2.0.tgz
+```
+
+```ts
+import { mountUnfurl } from "@zzqdeco/unfurl";
+
+const diagram = mountUnfurl(canvasElement, {
+  theme: "dark",
+  keyboardScope: "element", // scoped to focused canvas; never hijacks host page shortcuts
+  syncUrlHash: false,
+});
+
+await diagram.loadModel(archModel); // compiled by @zzqdeco/unfurl-c4-loader or any ArchModel JSON
+await diagram.unfurl("mall");
+// diagram.destroy() cleans up all listeners and layout resources
+```
+
+Build and verify the publishable `.js` / `.d.ts` / `.tgz` packages locally with `bun run build:packages && bun run smoke:packages`.
 
 ## Controls & Pure-Keyboard Workflow
 

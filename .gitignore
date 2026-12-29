@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-packages/
+dist-release/
 build/
 .DS_Store
 *.tsbuildinfo

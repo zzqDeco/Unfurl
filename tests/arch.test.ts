@@ -199,6 +199,27 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
     }
   });
 
+  test("packages/sdk/src never imports react, likec4, c4-loader, chokidar, node:*, or bun:*", () => {
+    const dir = join(REPO_ROOT, "packages/sdk/src");
+    const files = collectSourceFiles(dir);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      for (const spec of extractImportSpecifiers(file)) {
+        const forbidden =
+          spec.startsWith("react") ||
+          spec.startsWith("likec4") ||
+          spec === "@unfurl/c4-loader" ||
+          spec === "chokidar" ||
+          spec.startsWith("node:") ||
+          spec.startsWith("bun:");
+        expect(
+          forbidden,
+          `${relative(REPO_ROOT, file)} imported forbidden module '${spec}'`,
+        ).toBe(false);
+      }
+    }
+  });
+
   test("apps/web/src never imports c4-loader, likec4, chokidar, node:*, or bun:*", () => {
     const dir = join(REPO_ROOT, "apps/web/src");
     const files = collectSourceFiles(dir);

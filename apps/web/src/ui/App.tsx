@@ -20,13 +20,17 @@ export function App({ store = defaultStore }: { readonly store?: UnfurlStore }) 
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const controller = new UnfurlCanvasController(canvas, {
-      onSelectNode: (id) => store.selectNode(id),
-      onSelectEdge: (id, anchor) => store.selectEdge(id, anchor),
-      onUnfurlNode: (id, anchorKind) => void store.toggleUnfurl(id, anchorKind),
-      onUnfurlSubtree: (id) => void store.unfurlSubtree(id),
-      onEnterScope: (id) => void store.enterScope(id),
-    });
+    const controller = new UnfurlCanvasController(
+      canvas,
+      {
+        onSelectNode: (id) => store.selectNode(id),
+        onSelectEdge: (id, anchor) => store.selectEdge(id, anchor),
+        onUnfurlNode: (id, anchorKind) => void store.toggleUnfurl(id, anchorKind),
+        onUnfurlSubtree: (id) => void store.unfurlSubtree(id),
+        onEnterScope: (id) => void store.enterScope(id),
+      },
+      { keyboardScope: "window" },
+    );
 
     store.attachController(controller);
     return () => {
