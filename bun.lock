@@ -13,7 +13,7 @@
     },
     "apps/cli": {
       "name": "@unfurl/cli",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "bin": {
         "unfurl": "./src/index.ts",
       },
@@ -29,7 +29,7 @@
     },
     "apps/vscode": {
       "name": "unfurl-vscode",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@unfurl/contracts": "workspace:*",
         "@unfurl/extractors": "workspace:*",
@@ -38,7 +38,7 @@
     },
     "apps/web": {
       "name": "@unfurl/web",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@unfurl/contracts": "workspace:*",
         "@unfurl/layout": "workspace:*",
@@ -59,7 +59,7 @@
     },
     "packages/c4-loader": {
       "name": "@unfurl/c4-loader",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@unfurl/contracts": "workspace:*",
         "likec4": "^1.62.0",
@@ -67,18 +67,18 @@
     },
     "packages/contracts": {
       "name": "@unfurl/contracts",
-      "version": "0.3.0",
+      "version": "0.3.1",
     },
     "packages/extractors": {
       "name": "@unfurl/extractors",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@unfurl/contracts": "workspace:*",
       },
     },
     "packages/layout": {
       "name": "@unfurl/layout",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@unfurl/contracts": "workspace:*",
         "elkjs": "^0.12.2",
@@ -86,14 +86,14 @@
     },
     "packages/projection": {
       "name": "@unfurl/projection",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@unfurl/contracts": "workspace:*",
       },
     },
     "packages/renderer": {
       "name": "@unfurl/renderer",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@unfurl/contracts": "workspace:*",
         "rbush": "^4.0.1",
@@ -104,7 +104,7 @@
     },
     "packages/sdk": {
       "name": "@unfurl/sdk",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@unfurl/contracts": "workspace:*",
         "@unfurl/layout": "workspace:*",
