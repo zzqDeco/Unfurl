@@ -1,0 +1,87 @@
+model {
+  customer = actor 'Global Shopper' {
+    description 'End user browsing storefront via web or native mobile clients'
+  }
+
+  ops_engineer = actor 'SRE On-Call' {
+    description 'Monitors SLAs, dead-letter queues, and ledger reconciliation'
+  }
+
+  web_portal = webapp 'Storefront Web' {
+    technology 'React 19 / Edge SSR'
+    description 'Primary browser storefront with SSR catalog and real-time checkout status'
+    link https://example.com/storefront 'Storefront Repo'
+  }
+
+  mobile_client = mobileapp 'iOS & Android App' {
+    technology 'Flutter'
+    description 'Native shopper app with biometric checkout'
+  }
+
+  commerce_core = system 'Commerce Platform' {
+    #critical
+    description 'Core multi-tenant commerce engine supporting catalog, cart, checkout orchestration, and fulfillment workflows across global regions without spaces: SupercalifragilisticexpialidociousMultiTenantDistributedCheckoutPipelineAndInventorySynchronizationEngine2026超长无空格中文架构描述用于验证卡片文本换行截断稳定性'
+    link https://example.com/commerce 'Architecture RFC'
+    link https://example.com/runbook 'Runbook'
+  }
+
+  risk_engine = system 'Fraud & Risk Engine' {
+    #pci
+    technology 'Rust / ONNX'
+    description 'Real-time transaction scoring, velocity rules, and chargeback defense'
+
+    scorer = service 'Realtime Scorer' {
+      technology 'Rust'
+    }
+    feature_store = database 'Risk Feature Store' {
+      technology 'Redis Cluster'
+    }
+    model_worker = worker 'Feature Backfill Worker' {
+      technology 'Python'
+    }
+
+    scorer -> feature_store 'Lookup entity velocity'
+    model_worker -[replicate]-> feature_store 'Sync nightly embeddings'
+  }
+
+  ledger_vault = system 'Financial Ledger Vault' {
+    #pci
+    description 'Immutable double-entry accounting ledger and settlement exports'
+
+    posting_api = service 'Posting API' {
+      technology 'Go / gRPC'
+    }
+    journal_db = database 'Append-Only Journal' {
+      technology 'PostgreSQL'
+    }
+    reconciler = worker 'Settlement Reconciler' {
+      technology 'Go'
+    }
+
+    posting_api -> journal_db 'Serializable ledger write'
+    reconciler -> journal_db 'Daily trial balance scan'
+  }
+
+  analytics_lake = system 'Telemetry & Lakehouse' {
+    description 'Streaming ingestion and columnar analytics'
+
+    ingest_bus = topic 'Domain Events Bus' {
+      technology 'Kafka'
+    }
+    warehouse = database 'ClickHouse Lake' {
+      technology 'ClickHouse'
+    }
+    ingest_bus -[async]-> warehouse 'Stream batch sink'
+  }
+
+  legacy_erp = external_sys 'Legacy Mainframe ERP' {
+    #legacy
+    description 'Third-party warehouse ERP accessed over nightly EDI and SOAP'
+  }
+
+  // Self-loop & actor entry calls
+  risk_engine -> risk_engine 'Internal circuit self-check'
+  customer -> web_portal 'Browse & checkout'
+  customer -> mobile_client 'Mobile shopping'
+  ops_engineer -> analytics_lake.warehouse 'Inspect SLO dashboards'
+}

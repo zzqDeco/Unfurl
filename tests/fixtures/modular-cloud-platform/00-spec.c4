@@ -1,0 +1,75 @@
+specification {
+  element actor {
+    style {
+      shape person
+      color slate
+    }
+  }
+  element system {
+    style {
+      color primary
+    }
+  }
+  element subsystem {
+    style {
+      color indigo
+    }
+  }
+  element service {
+    style {
+      color sky
+    }
+  }
+  element worker {
+    style {
+      color blue
+      border dashed
+    }
+  }
+  element database {
+    style {
+      shape cylinder
+      color amber
+    }
+  }
+  element topic {
+    style {
+      shape queue
+      color green
+    }
+  }
+  element webapp {
+    style {
+      shape browser
+      color muted
+    }
+  }
+  element mobileapp {
+    style {
+      shape mobile
+      color muted
+    }
+  }
+  element external_sys {
+    style {
+      color secondary
+      border dotted
+    }
+  }
+
+  deploymentNode env
+
+  relationship sync {
+    line solid
+  }
+  relationship async {
+    line dashed
+  }
+  relationship replicate {
+    line dotted
+  }
+
+  tag critical
+  tag pci
+  tag legacy
+}

@@ -8,9 +8,9 @@
     "apps/*"
   ],
   "scripts": {
-    "check": "bun run typecheck && bun run test:arch && bun test packages/ tests/arch.test.ts && bun run build && bun run smoke:cli && bun run test:e2e",
+    "check": "bun run typecheck && bun run test:arch && bun test packages/ tests/arch.test.ts tests/corpus-and-scale.test.ts && bun run build && bun run smoke:cli && bun run test:e2e",
     "typecheck": "tsc -p packages/contracts/tsconfig.json --noEmit && tsc -p packages/c4-loader/tsconfig.json --noEmit && tsc -p packages/projection/tsconfig.json --noEmit && tsc -p packages/layout/tsconfig.json --noEmit && tsc -p packages/renderer/tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit && tsc -p apps/cli/tsconfig.json --noEmit && tsc -p tsconfig.e2e.json --noEmit",
-    "test": "bun test packages/ tests/arch.test.ts",
+    "test": "bun test packages/ tests/arch.test.ts tests/corpus-and-scale.test.ts",
     "test:arch": "bun test tests/arch.test.ts",
     "test:e2e": "playwright test",
     "build": "bun run --cwd apps/web build",

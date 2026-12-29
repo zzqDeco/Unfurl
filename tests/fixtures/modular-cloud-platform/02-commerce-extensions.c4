@@ -1,0 +1,69 @@
+model {
+  extend commerce_core {
+    api_edge = subsystem 'API Edge' {
+      gateway = service 'Edge Router' {
+        technology 'Envoy'
+      }
+      session_cache = database 'Session Cache' {
+        technology 'Redis'
+      }
+      gateway -> session_cache 'Validate JWT session'
+    }
+
+    checkout = subsystem 'Checkout Domain' {
+      #critical
+      description 'Distributed checkout pipeline with outbox delivery and idempotent payment orchestration'
+
+      checkout_api = service 'Checkout Facade' {
+        technology 'TypeScript / Bun'
+      }
+      pipeline = subsystem 'Saga Pipeline' {
+        saga_coord = service 'Saga Coordinator' {
+          technology 'Go'
+          step_engine = service 'State Machine Kernel' {
+            technology 'Go'
+            description 'Level-5 deterministic compensation engine'
+          }
+          step_log = database 'Saga Checkpoint Log' {
+            technology 'PostgreSQL'
+          }
+          step_engine -> step_log 'Persist step transition'
+        }
+        outbox_queue = topic 'Checkout Outbox' {
+          technology 'Kafka'
+        }
+        saga_coord.step_engine -[async]-> outbox_queue 'Emit domain events'
+      }
+
+      checkout_api -> pipeline.saga_coord.step_engine 'Start checkout saga'
+    }
+
+    fulfillment = subsystem 'Fulfillment Domain' {
+      allocator = service 'Stock Allocator' {
+        technology 'Rust'
+      }
+      stock_db = database 'Inventory DB' {
+        technology 'CockroachDB'
+      }
+      allocator -> stock_db 'Reserve SKU units'
+    }
+
+    api_edge.gateway -> checkout.checkout_api 'POST /v2/checkout'
+    checkout.pipeline.saga_coord.step_engine -> fulfillment.allocator 'Reserve inventory'
+  }
+
+  // Ancestor-to-descendant boundary relationship (must be captured in boundarySelfRelations)
+  commerce_core -> commerce_core.checkout.pipeline.saga_coord 'Internal health probe'
+
+  // Cross-system & multiple parallel mixed-style relations between same endpoints
+  web_portal -> commerce_core.api_edge.gateway 'HTTPS GraphQL'
+  mobile_client -> commerce_core.api_edge.gateway 'HTTPS REST'
+
+  commerce_core.checkout.pipeline.saga_coord.step_engine -[sync]-> risk_engine.scorer 'Score order synchronously'
+  commerce_core.checkout.pipeline.saga_coord.step_engine -[async]-> risk_engine.scorer 'Send post-auth telemetry'
+  commerce_core.checkout.pipeline.saga_coord.step_engine -[sync]-> ledger_vault.posting_api 'Authorize & post debit'
+  commerce_core.checkout.pipeline.saga_coord.step_engine -[replicate]-> ledger_vault.posting_api 'Audit shadow write'
+  commerce_core.checkout.pipeline.outbox_queue -[async]-> analytics_lake.ingest_bus 'Publish checkout events'
+  commerce_core.fulfillment.allocator -[async]-> legacy_erp 'Dispatch warehouse ASN'
+  ledger_vault.reconciler -[replicate]-> analytics_lake.warehouse 'Export settlement ledger'
+}
