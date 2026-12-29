@@ -8,7 +8,22 @@ import {
   type Fqn,
   type LineStyle,
   type PresetBookmark,
+  type SourceLocation,
 } from "@unfurl/contracts";
+
+export interface LikeC4LocationLike {
+  readonly uri?: string;
+  readonly range?: {
+    readonly start?: {
+      readonly line?: number;
+      readonly character?: number;
+    };
+  };
+}
+
+export type LikeC4LocateFn = (
+  target: { readonly element: string } | { readonly relation: string },
+) => LikeC4LocationLike | null | undefined;
 
 interface LikeC4ElementLike {
   readonly id: string;
@@ -128,7 +143,31 @@ function getStrictAncestorsFromMap(
   return out;
 }
 
-export function normalizeLikeC4Model(model: LikeC4ComputedModelLike): ArchModel {
+function toSourceLocation(
+  raw: LikeC4LocationLike | null | undefined,
+  uriToPath?: (uri: string) => string,
+): SourceLocation | undefined {
+  if (!raw?.uri) return undefined;
+  const lineZero = raw.range?.start?.line;
+  if (typeof lineZero !== "number" || !Number.isFinite(lineZero)) {
+    return undefined;
+  }
+  const file = uriToPath ? uriToPath(raw.uri) : raw.uri;
+  const colZero = raw.range?.start?.character;
+  return {
+    file,
+    line: lineZero + 1,
+    ...(typeof colZero === "number" && Number.isFinite(colZero)
+      ? { column: colZero + 1 }
+      : {}),
+  };
+}
+
+export function normalizeLikeC4Model(
+  model: LikeC4ComputedModelLike,
+  locate?: LikeC4LocateFn,
+  uriToPath?: (uri: string) => string,
+): ArchModel {
   const elements: Record<Fqn, ElementSpec> = {};
   const rootIds: Fqn[] = [];
 
@@ -143,6 +182,14 @@ export function normalizeLikeC4Model(model: LikeC4ComputedModelLike): ArchModel 
     const rawShape = el.shape ?? el.style?.shape;
     const rawColor = el.color ?? el.style?.color ?? "primary";
     const rawBorder = el.style?.border;
+    let sourceLocation: SourceLocation | undefined;
+    if (locate) {
+      try {
+        sourceLocation = toSourceLocation(locate({ element: el.id }), uriToPath);
+      } catch {
+        sourceLocation = undefined;
+      }
+    }
 
     elements[id] = {
       id,
@@ -159,6 +206,7 @@ export function normalizeLikeC4Model(model: LikeC4ComputedModelLike): ArchModel 
         color: rawColor,
         border: normalizeLine(rawBorder),
       },
+      ...(sourceLocation ? { sourceLocation } : {}),
     };
     if (parentId === null) {
       rootIds.push(id);
@@ -174,6 +222,17 @@ export function normalizeLikeC4Model(model: LikeC4ComputedModelLike): ArchModel 
     }
     const explicitLine =
       rel.$relationship?.line ?? (rel.kind ? rel.line : null);
+    let sourceLocation: SourceLocation | undefined;
+    if (locate) {
+      try {
+        sourceLocation = toSourceLocation(
+          locate({ relation: rel.id }),
+          uriToPath,
+        );
+      } catch {
+        sourceLocation = undefined;
+      }
+    }
     relations.push({
       id: rel.id,
       source,
@@ -182,6 +241,7 @@ export function normalizeLikeC4Model(model: LikeC4ComputedModelLike): ArchModel 
       technology: rel.technology ?? null,
       kind: rel.kind ?? null,
       line: normalizeLine(explicitLine),
+      ...(sourceLocation ? { sourceLocation } : {}),
     });
   }
 

@@ -1,12 +1,48 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ArchModel } from "@unfurl/contracts";
 import { LikeC4 } from "likec4";
 import {
   MAX_PRESET_EXPANDED_CONTAINERS,
   normalizeLikeC4Model,
   type LikeC4ComputedModelLike,
+  type LikeC4LocateFn,
+  type LikeC4LocationLike,
 } from "./extract.ts";
+
+function uriToFsPath(uri: string): string {
+  if (uri.startsWith("file://")) {
+    try {
+      return fileURLToPath(uri);
+    } catch {
+      return uri;
+    }
+  }
+  return uri;
+}
+
+function createLocator(
+  likec4: LikeC4,
+  overrideFilePath?: string,
+): LikeC4LocateFn | undefined {
+  const ls = (
+    likec4 as unknown as {
+      languageServices?: {
+        locate?: (target: unknown) => LikeC4LocationLike | null | undefined;
+      };
+    }
+  ).languageServices;
+  if (!ls || typeof ls.locate !== "function") return undefined;
+  return (target) => {
+    const loc = ls.locate!(target);
+    if (!loc) return loc;
+    if (overrideFilePath && loc.uri && !loc.uri.startsWith("file://")) {
+      return { ...loc, uri: overrideFilePath };
+    }
+    return loc;
+  };
+}
 
 const LIKEC4_CONFIG_FILES = new Set([
   "likec4.config.json",
@@ -42,7 +78,11 @@ export async function loadArchModelFromSource(source: string): Promise<ArchModel
   });
   try {
     const model = await likec4.computedModel();
-    const arch = normalizeLikeC4Model(model as unknown as LikeC4ComputedModelLike);
+    const arch = normalizeLikeC4Model(
+      model as unknown as LikeC4ComputedModelLike,
+      createLocator(likec4),
+      uriToFsPath,
+    );
     if (likec4.hasErrors() && Object.keys(arch.elements).length === 0) {
       const diagnostics = formatErrors(likec4);
       throw new C4LoaderError(
@@ -93,6 +133,8 @@ export async function loadArchModelFromWorkspace(
           const fileModel = await likec4File.computedModel();
           const fileArch = normalizeLikeC4Model(
             fileModel as unknown as LikeC4ComputedModelLike,
+            createLocator(likec4File, absPath),
+            uriToFsPath,
           );
           if (!likec4File.hasErrors() && Object.keys(fileArch.elements).length > 0) {
             return fileArch;
@@ -114,7 +156,11 @@ export async function loadArchModelFromWorkspace(
   });
   try {
     const model = await likec4.computedModel();
-    const arch = normalizeLikeC4Model(model as unknown as LikeC4ComputedModelLike);
+    const arch = normalizeLikeC4Model(
+      model as unknown as LikeC4ComputedModelLike,
+      createLocator(likec4),
+      uriToFsPath,
+    );
     if (likec4.hasErrors() && Object.keys(arch.elements).length === 0) {
       const diagnostics = formatErrors(likec4);
       throw new C4LoaderError(

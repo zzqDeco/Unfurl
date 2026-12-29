@@ -57,14 +57,14 @@ jobs:
       - name: Run full verification matrix
         run: bun run check
 
-      - name: Package release archive & installable SDK tarballs
+      - name: Package release archive, SDK tarballs & VS Code extension
         env:
           VERSION: ${{ steps.check.outputs.version }}
         run: |
           mkdir -p dist-release
           tar -czf "dist-release/unfurl-${VERSION}-web.tar.gz" -C apps/web/dist .
-          cp dist-packages/*.tgz dist-release/
-          (cd dist-release && sha256sum *.tar.gz *.tgz > SHA256SUMS.txt)
+          cp dist-packages/*.tgz dist-packages/*.vsix dist-release/
+          (cd dist-release && sha256sum *.tar.gz *.tgz *.vsix > SHA256SUMS.txt)
 
       - uses: actions/upload-artifact@v4
         with:

@@ -20,10 +20,20 @@
       "dependencies": {
         "@unfurl/c4-loader": "workspace:*",
         "@unfurl/contracts": "workspace:*",
+        "@unfurl/extractors": "workspace:*",
         "@unfurl/layout": "workspace:*",
         "@unfurl/projection": "workspace:*",
         "@unfurl/renderer": "workspace:*",
         "chokidar": "^4.0.3",
+      },
+    },
+    "apps/vscode": {
+      "name": "unfurl-vscode",
+      "version": "0.2.0",
+      "dependencies": {
+        "@unfurl/contracts": "workspace:*",
+        "@unfurl/extractors": "workspace:*",
+        "@unfurl/sdk": "workspace:*",
       },
     },
     "apps/web": {
@@ -58,6 +68,13 @@
     "packages/contracts": {
       "name": "@unfurl/contracts",
       "version": "0.2.0",
+    },
+    "packages/extractors": {
+      "name": "@unfurl/extractors",
+      "version": "0.2.0",
+      "dependencies": {
+        "@unfurl/contracts": "workspace:*",
+      },
     },
     "packages/layout": {
       "name": "@unfurl/layout",
@@ -335,6 +352,8 @@
 
     "@unfurl/contracts": ["@unfurl/contracts@workspace:packages/contracts"],
 
+    "@unfurl/extractors": ["@unfurl/extractors@workspace:packages/extractors"],
+
     "@unfurl/layout": ["@unfurl/layout@workspace:packages/layout"],
 
     "@unfurl/projection": ["@unfurl/projection@workspace:packages/projection"],
@@ -518,6 +537,8 @@
     "typescript": ["typescript@5.9.3", "https://registry.npmmirror.com/typescript/-/typescript-5.9.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 
     "undici-types": ["undici-types@6.21.0", "https://registry.npmmirror.com/undici-types/-/undici-types-6.21.0.tgz", {}, "sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ=="],
+
+    "unfurl-vscode": ["unfurl-vscode@workspace:apps/vscode"],
 
     "update-browserslist-db": ["update-browserslist-db@1.4.1", "https://registry.npmmirror.com/update-browserslist-db/-/update-browserslist-db-1.4.1.tgz", { "dependencies": { "escalade": "^3.2.0", "picocolors": "^1.1.1" }, "peerDependencies": { "browserslist": ">= 4.21.0" }, "bin": { "update-browserslist-db": "cli.js" } }, "sha512-6wmRjs6dnDMdO/Lez70VsBVHFnnKnhH2klppmVds65i3Pf4U93jaxLp789FgG0lJcAdED7bvxPSK5HFDvbMlzQ=="],
 

@@ -257,4 +257,46 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
       }
     }
   });
+
+  test("packages/extractors imports only @unfurl/contracts, node:*, or relative modules (Node + Bun portable)", () => {
+    const dir = join(REPO_ROOT, "packages/extractors/src");
+    const files = collectSourceFiles(dir);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      for (const spec of extractImportSpecifiers(file)) {
+        const allowed =
+          spec.startsWith(".") ||
+          spec === "@unfurl/contracts" ||
+          spec.startsWith("node:");
+        expect(
+          allowed,
+          `${relative(REPO_ROOT, file)} imported forbidden module '${spec}'`,
+        ).toBe(true);
+      }
+      expect(
+        extractIdentifiers(file).has("Bun"),
+        `${relative(REPO_ROOT, file)} referenced Bun-only global 'Bun'`,
+      ).toBe(false);
+    }
+  });
+
+  test("apps/vscode/src never imports likec4, c4-loader, react, or bun:*", () => {
+    const dir = join(REPO_ROOT, "apps/vscode/src");
+    const files = collectSourceFiles(dir);
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      for (const spec of extractImportSpecifiers(file)) {
+        const forbidden =
+          spec === "likec4" ||
+          spec.startsWith("likec4/") ||
+          spec === "@unfurl/c4-loader" ||
+          spec.startsWith("react") ||
+          spec.startsWith("bun:");
+        expect(
+          forbidden,
+          `${relative(REPO_ROOT, file)} imported forbidden module '${spec}'`,
+        ).toBe(false);
+      }
+    }
+  });
 });
