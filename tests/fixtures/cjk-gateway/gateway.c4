@@ -1,0 +1,221 @@
+specification {
+  element actor {
+    style {
+      shape person
+      color slate
+    }
+  }
+  element system {
+    style {
+      color primary
+    }
+  }
+  element module {
+    style {
+      color indigo
+    }
+  }
+  element component {
+    style {
+      color sky
+    }
+  }
+  element storage {
+    style {
+      shape cylinder
+      color amber
+    }
+  }
+  element queue {
+    style {
+      shape queue
+      color green
+    }
+  }
+  relationship async {
+    line dashed
+  }
+}
+
+model {
+  end_user = actor '终端访问用户' {
+    description '通过公网接入网关的客户端与移动端流量'
+  }
+  platform_ops = actor '平台运维工程师' {
+    description '负责路由策略发布、灰度切流与熔断降级配置'
+  }
+
+  gateway_core = system '核心流量网关集群' {
+    description '高性能动态网关数据面，支持毫秒级热更新与多阶段插件编排'
+
+    net_entry = module '网络接入层' {
+      tls_term = component 'TLS 卸载引擎' {
+        technology 'OpenSSL / BoringSSL'
+        description '负责 SNI 动态证书匹配与 HTTP/3 QUIC 握手'
+      }
+      conn_pool = component '连接池调度器' {
+        technology 'epoll / kqueue'
+      }
+      tls_term -> conn_pool '移交解码请求'
+    }
+
+    route_engine = module '路由匹配引擎' {
+      radix_tree = component '基数树匹配器' {
+        technology 'RadixTree'
+        description '按 Host、URI 前缀与 Header 规则执行 O(k) 路由命中'
+      }
+      expr_eval = component '条件表达式求值器' {
+        technology 'LuaJIT'
+      }
+      radix_tree -> expr_eval '二次规则过滤'
+    }
+
+    plugin_runtime = module '插件编排运行时' {
+      description '按 rewrite / access / header_filter / log 生命周期依次执行插件'
+
+      auth_stage = module '认证与限流阶段' {
+        jwt_guard = component 'JWT 鉴权插件' {
+          description '校验签发方、过期时间并注入租户身份头'
+        }
+        rate_limiter = component '令牌桶限流器' {
+          description '支持本地共享内存与分布式滑动窗口限流'
+          local_dict = storage '本地共享字典' {
+            technology 'ngx.shared.dict'
+          }
+          redis_bucket = component '分布式配额同步器' {
+            technology 'Redis Lua'
+          }
+          local_dict -> redis_bucket '热点突发回源'
+        }
+        jwt_guard -> rate_limiter '通过后执行配额扣减'
+      }
+
+      traffic_stage = module '灰度与熔断阶段' {
+        canary_split = component '流量染色分流器' {
+          description '按权重、Cookie 或租户白名单分流到灰度上游'
+        }
+        circuit_breaker = component '异常熔断器' {
+          description '统计连续 5xx 比例并自动摘除不健康节点'
+        }
+        canary_split -> circuit_breaker '健康态检查'
+      }
+
+      obs_stage = module '可观测与审计阶段' {
+        otel_tracer = component '分布式链路探针' {
+          technology 'OpenTelemetry'
+        }
+        prom_metrics = component '指标聚合器' {
+          technology 'Prometheus'
+        }
+        access_logger = component '异步日志缓冲器' {
+          technology 'Batch Processor'
+        }
+      }
+
+      auth_stage.rate_limiter -> traffic_stage.canary_split '放行请求'
+      traffic_stage.circuit_breaker -> obs_stage.otel_tracer '记录上游耗时'
+    }
+
+    upstream_proxy = module '上游负载均衡层' {
+      lb_chash = component '一致性哈希调度' {
+        technology 'Ketama CHash'
+      }
+      health_probe = component '主动健康探针' {
+        description '周期性探测后端实例并更新权重表'
+      }
+      lb_chash -> health_probe '查询健康权重'
+    }
+
+    net_entry.conn_pool -> route_engine.radix_tree '分发 HTTP 请求'
+    route_engine.expr_eval -> plugin_runtime.auth_stage.jwt_guard '进入插件链'
+    plugin_runtime.traffic_stage.circuit_breaker -> upstream_proxy.lb_chash '选择目标上游'
+  }
+
+  control_plane = system '规则控制面' {
+    description '提供声明式配置校验、版本快照与增量推送'
+
+    admin_api = component 'Admin REST API' {
+      technology 'Go / OpenAPI'
+    }
+    schema_validator = component 'Schema 校验引擎' {
+      technology 'JSON Schema'
+    }
+    snapshot_builder = component '配置快照构建器' {
+      description '编译路由、上游与插件配置并生成版本号'
+    }
+    admin_api -> schema_validator '入参结构校验'
+    schema_validator -> snapshot_builder '生成增量变更集'
+  }
+
+  rule_board = storage '规则公告栏 (etcd)' {
+    description '集中存放所有网关规则的强一致账本，支持 Watch 长连接推送'
+    raft_wal = storage 'Raft 预写日志' {
+      technology 'etcd WAL'
+    }
+    mvcc_store = storage 'MVCC 键值存储' {
+      technology 'bbolt'
+    }
+    watch_hub = component 'Watch 事件分发中心' {
+      description '向所有数据面节点广播增量修订号'
+    }
+    raft_wal -> mvcc_store '持久化提交'
+    mvcc_store -> watch_hub '触发 Revision 通知'
+  }
+
+  upstream_mesh = system '后端微服务集群' {
+    biz_checkout = component '交易结算服务' {
+      technology 'Go'
+    }
+    biz_catalog = component '商品目录服务' {
+      technology 'Java'
+    }
+    biz_search = component '实时检索服务' {
+      technology 'Rust'
+    }
+  }
+
+  telemetry_stack = system '监控与日志平台' {
+    log_queue = queue '日志缓冲队列' {
+      technology 'Kafka'
+    }
+    metrics_tsdb = storage '时序指标库' {
+      technology 'VictoriaMetrics'
+    }
+    trace_store = storage '链路追踪库' {
+      technology 'Tempo'
+    }
+  }
+
+  end_user -> gateway_core.net_entry.tls_term 'HTTPS / HTTP3 业务请求'
+  platform_ops -> control_plane.admin_api '发布路由与限流规则'
+  control_plane.snapshot_builder -> rule_board.raft_wal '写入新版本规则'
+  rule_board.watch_hub -[async]-> gateway_core.route_engine.radix_tree '毫秒级增量推送路由'
+  rule_board.watch_hub -[async]-> gateway_core.plugin_runtime.auth_stage.jwt_guard '热更新插件策略'
+  // Bidirectional control-plane feedback loop (tests cycle breaking)
+  gateway_core.plugin_runtime.obs_stage.prom_metrics -[async]-> control_plane.admin_api '上报节点健康心跳'
+
+  gateway_core.upstream_proxy.lb_chash -> upstream_mesh.biz_checkout '转发交易流量'
+  gateway_core.upstream_proxy.lb_chash -> upstream_mesh.biz_catalog '转发商品流量'
+  gateway_core.upstream_proxy.lb_chash -> upstream_mesh.biz_search '转发检索流量'
+
+  gateway_core.plugin_runtime.obs_stage.access_logger -[async]-> telemetry_stack.log_queue '批量刷盘访问日志'
+  gateway_core.plugin_runtime.obs_stage.prom_metrics -[async]-> telemetry_stack.metrics_tsdb 'Prometheus 拉取指标'
+  gateway_core.plugin_runtime.obs_stage.otel_tracer -[async]-> telemetry_stack.trace_store '上报 Span 链路'
+}
+
+views {
+  view v01_landscape { title '01 全局架构总览'; include * }
+  view v02_gateway of gateway_core { title '02 网关数据面内部'; include * }
+  view v03_net of gateway_core.net_entry { title '03 网络接入层'; include * }
+  view v04_route of gateway_core.route_engine { title '04 路由匹配引擎'; include * }
+  view v05_plugins of gateway_core.plugin_runtime { title '05 插件编排运行时'; include * }
+  view v06_auth of gateway_core.plugin_runtime.auth_stage { title '06 认证与限流阶段'; include * }
+  view v07_ratelimit of gateway_core.plugin_runtime.auth_stage.rate_limiter { title '07 L5 限流器内部'; include * }
+  view v08_traffic of gateway_core.plugin_runtime.traffic_stage { title '08 灰度与熔断阶段'; include * }
+  view v09_obs of gateway_core.plugin_runtime.obs_stage { title '09 可观测与审计阶段'; include * }
+  view v10_upstream of gateway_core.upstream_proxy { title '10 上游负载均衡层'; include * }
+  view v11_control of control_plane { title '11 规则控制面'; include * }
+  view v12_etcd of rule_board { title '12 规则公告栏存储'; include * }
+  view v13_mesh of upstream_mesh { title '13 后端微服务集群'; include * }
+  view v14_telemetry of telemetry_stack { title '14 监控与日志平台'; include * }
+}

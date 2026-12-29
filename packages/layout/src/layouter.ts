@@ -76,6 +76,7 @@ function computeExternalBiasSeed(
   childIndex: number,
   frontier: FrontierGraph,
   prevScene: LayoutScene | null,
+  incidentNeighbors: ReadonlyMap<Fqn, readonly Fqn[]>,
 ): Point {
   const isHorizontal = frontier.direction === "RIGHT";
   if (!prevScene) {
@@ -95,22 +96,19 @@ function computeExternalBiasSeed(
 
   let deltaSum = 0;
   let samples = 0;
-  for (const edge of frontier.edges) {
-    let neighborId: Fqn | null = null;
-    if (edge.source === nodeId && edge.target !== parentId) {
-      neighborId = edge.target;
-    } else if (edge.target === nodeId && edge.source !== parentId) {
-      neighborId = edge.source;
+  const neighbors = incidentNeighbors.get(nodeId);
+  if (neighbors) {
+    for (const neighborId of neighbors) {
+      if (neighborId === parentId) continue;
+      // Skip siblings inside the same parent
+      if (frontier.nodes[neighborId]?.parentId === parentId) continue;
+      const prevNeighbor = prevScene.nodes[neighborId];
+      if (!prevNeighbor) continue;
+      const nCx = prevNeighbor.worldRect.x + prevNeighbor.worldRect.width / 2;
+      const nCy = prevNeighbor.worldRect.y + prevNeighbor.worldRect.height / 2;
+      deltaSum += isHorizontal ? nCx - parentCx : nCy - parentCy;
+      samples += 1;
     }
-    if (!neighborId) continue;
-    // Skip siblings inside the same parent
-    if (frontier.nodes[neighborId]?.parentId === parentId) continue;
-    const prevNeighbor = prevScene.nodes[neighborId];
-    if (!prevNeighbor) continue;
-    const nCx = prevNeighbor.worldRect.x + prevNeighbor.worldRect.width / 2;
-    const nCy = prevNeighbor.worldRect.y + prevNeighbor.worldRect.height / 2;
-    deltaSum += isHorizontal ? nCx - parentCx : nCy - parentCy;
-    samples += 1;
   }
 
   const avgDelta = samples > 0 ? deltaSum / samples : 0;
@@ -164,11 +162,27 @@ export class CompoundIncrementalLayouter {
     }
 
     // Group edges by lowest common expanded frontier container (or root)
+    // and pre-index incident neighbors in O(E) for O(V + E) seed computation.
     const edgesByContainer = new Map<string, ProjectedEdge[]>();
     const edgeById = new Map<string, ProjectedEdge>();
+    const incidentNeighbors = new Map<Fqn, Fqn[]>();
 
     for (const edge of frontier.edges) {
       edgeById.set(edge.id, edge);
+      let srcList = incidentNeighbors.get(edge.source);
+      if (!srcList) {
+        srcList = [];
+        incidentNeighbors.set(edge.source, srcList);
+      }
+      srcList.push(edge.target);
+
+      let dstList = incidentNeighbors.get(edge.target);
+      if (!dstList) {
+        dstList = [];
+        incidentNeighbors.set(edge.target, dstList);
+      }
+      dstList.push(edge.source);
+
       const lca = findCommonFrontierContainer(frontier, edge.source, edge.target);
       const ownerKey = lca ?? ROOT_ELK_ID;
       let list = edgesByContainer.get(ownerKey);
@@ -236,6 +250,7 @@ export class CompoundIncrementalLayouter {
             siblingIndex,
             frontier,
             prevScene,
+            incidentNeighbors,
           );
           elkContainer.x = seed.x;
           elkContainer.y = seed.y;
@@ -259,6 +274,7 @@ export class CompoundIncrementalLayouter {
           siblingIndex,
           frontier,
           prevScene,
+          incidentNeighbors,
         );
         elkLeaf.x = seed.x;
         elkLeaf.y = seed.y;

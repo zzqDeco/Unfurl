@@ -4,6 +4,8 @@ import {
   computeEdgeUnfurlExpansion,
   computeRevealNodeExpansion,
   diffFrontierLineage,
+  getStrictAncestors,
+  isStrictAncestor,
   projectFrontier,
   searchArchElements,
 } from "../src/index.ts";
@@ -344,5 +346,62 @@ describe("@unfurl/projection", () => {
     // Unconnected top-level user & pay should be dimmed
     expect(g.nodes[asFqn("user")]?.isSpotlighted).toBe(false);
     expect(g.nodes[asFqn("pay")]?.isSpotlighted).toBe(false);
+  });
+
+  test("computeEdgeUnfurlExpansion enforces shallowest-first container fuse and hierarchy helpers resist cycles", () => {
+    const model = buildFixtureModel();
+    const g0 = projectFrontier(model, {
+      expandedIds: new Set(),
+      rootScope: null,
+      spotlightId: null,
+      direction: "RIGHT",
+    });
+    const mallToPay = g0.edges.find((e) => e.id === "edge:mall->pay")!;
+
+    // Cap at 2 newly expanded containers -> shallowest depth-0 containers ('mall', 'pay') win over depth-1 'mall.order'
+    const capped = computeEdgeUnfurlExpansion(model, new Set(), mallToPay, undefined, 2);
+    expect([...capped].sort()).toEqual([asFqn("mall"), asFqn("pay")]);
+
+    // Synthetic malformed model with cyclic parentId must terminate cleanly
+    const baseStyle = {
+      shape: "rectangle" as const,
+      color: "primary",
+      border: "solid" as const,
+    };
+    const cyclicModel: ArchModel = {
+      version: 1,
+      rootIds: [],
+      elements: {
+        [asFqn("a")]: {
+          id: asFqn("a"),
+          parentId: asFqn("b"),
+          childIds: [asFqn("b")],
+          kind: "system",
+          title: "A",
+          technology: null,
+          description: null,
+          tags: [],
+          links: [],
+          style: baseStyle,
+        },
+        [asFqn("b")]: {
+          id: asFqn("b"),
+          parentId: asFqn("a"),
+          childIds: [asFqn("a")],
+          kind: "system",
+          title: "B",
+          technology: null,
+          description: null,
+          tags: [],
+          links: [],
+          style: baseStyle,
+        },
+      },
+      relations: [],
+      presets: [],
+    };
+
+    expect(getStrictAncestors(cyclicModel, asFqn("a")).length).toBeGreaterThan(0);
+    expect(isStrictAncestor(cyclicModel, asFqn("c"), asFqn("a"))).toBe(false);
   });
 });

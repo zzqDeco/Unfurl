@@ -1,5 +1,5 @@
 import type { FrontierGraph, LayoutScene } from "@unfurl/contracts";
-import { CompoundIncrementalLayouter } from "@unfurl/layout";
+import type { CompoundIncrementalLayouter } from "@unfurl/layout";
 
 interface PendingRequest {
   readonly frontier: FrontierGraph;
@@ -8,9 +8,20 @@ interface PendingRequest {
   readonly reject: (error: Error) => void;
 }
 
+function makeEmptyScene(frontier: FrontierGraph): LayoutScene {
+  return {
+    direction: frontier.direction,
+    bounds: { x: 0, y: 0, width: 0, height: 0 },
+    nodes: {},
+    orderedNodeIds: [],
+    edges: [],
+  };
+}
+
 export class LayoutClient {
   private worker: Worker | null = null;
-  private fallbackLayouter: CompoundIncrementalLayouter | null = null;
+  private fallbackLayouterPromise: Promise<CompoundIncrementalLayouter> | null =
+    null;
   private seq = 0;
   private latestIssuedSeq = 0;
   private readonly pending = new Map<number, PendingRequest>();
@@ -23,13 +34,20 @@ export class LayoutClient {
           { type: "module" },
         );
         this.worker.onmessage = (
-          event: MessageEvent<{ seq: number; scene?: LayoutScene; error?: string }>,
+          event: MessageEvent<{
+            seq: number;
+            scene?: LayoutScene;
+            superseded?: boolean;
+            error?: string;
+          }>,
         ) => {
-          const { seq, scene, error } = event.data;
+          const { seq, scene, superseded, error } = event.data;
           const entry = this.pending.get(seq);
           if (!entry) return;
           this.pending.delete(seq);
-          if (error) {
+          if (superseded) {
+            entry.resolve(entry.prevScene ?? makeEmptyScene(entry.frontier));
+          } else if (error) {
             entry.reject(new Error(error));
           } else if (scene) {
             entry.resolve(scene);
@@ -46,24 +64,36 @@ export class LayoutClient {
     }
   }
 
-  private getFallbackLayouter(): CompoundIncrementalLayouter {
-    if (!this.fallbackLayouter) {
-      this.fallbackLayouter = new CompoundIncrementalLayouter();
+  private getFallbackLayouter(): Promise<CompoundIncrementalLayouter> {
+    if (!this.fallbackLayouterPromise) {
+      this.fallbackLayouterPromise = import("@unfurl/layout").then(
+        ({ CompoundIncrementalLayouter }) => new CompoundIncrementalLayouter(),
+      );
     }
-    return this.fallbackLayouter;
+    return this.fallbackLayouterPromise;
   }
 
   private flushPendingWithFallback(): void {
     const entries = [...this.pending.values()];
     this.pending.clear();
-    const layouter = this.getFallbackLayouter();
-    for (const entry of entries) {
-      layouter
-        .layout(entry.frontier, entry.prevScene)
-        .then(entry.resolve, (err) =>
-          entry.reject(err instanceof Error ? err : new Error(String(err))),
-        );
-    }
+    if (entries.length === 0) return;
+    void this.getFallbackLayouter().then(
+      (layouter) => {
+        for (const entry of entries) {
+          layouter
+            .layout(entry.frontier, entry.prevScene)
+            .then(entry.resolve, (err) =>
+              entry.reject(err instanceof Error ? err : new Error(String(err))),
+            );
+        }
+      },
+      (err) => {
+        const error = err instanceof Error ? err : new Error(String(err));
+        for (const entry of entries) {
+          entry.reject(error);
+        }
+      },
+    );
   }
 
   async computeLayout(
@@ -91,10 +121,8 @@ export class LayoutClient {
       return { scene, stale: mySeq !== this.latestIssuedSeq };
     }
 
-    const scene = await this.getFallbackLayouter().layout(
-      cleanFrontier,
-      prevScene,
-    );
+    const layouter = await this.getFallbackLayouter();
+    const scene = await layouter.layout(cleanFrontier, prevScene);
     return { scene, stale: mySeq !== this.latestIssuedSeq };
   }
 

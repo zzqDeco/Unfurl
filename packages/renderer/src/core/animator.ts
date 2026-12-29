@@ -12,7 +12,11 @@ import type {
   Rect,
   TransitionLineage,
 } from "@unfurl/contracts";
-import { SpatialHitMap } from "./hit-map.ts";
+import {
+  SpatialHitMap,
+  type HitEdgeInput,
+  type HitNodeInput,
+} from "./hit-map.ts";
 import { resolveLodTier } from "./lod.ts";
 import {
   computeEdgeLabelAnchor,
@@ -48,10 +52,34 @@ interface AnimatedEdge {
   xs: Spring1D[];
   ys: Spring1D[];
   targetPoints: readonly Point[];
+  targetLabelAnchor: Point;
+  targetBounds: Rect;
   isSettled: boolean;
   opacity: Spring1D;
   edge: ProjectedEdge;
   isExiting: boolean;
+}
+
+function computePointsBounds(pts: readonly Point[]): Rect {
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (!Number.isFinite(minX)) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  return {
+    x: minX,
+    y: minY,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1,
+  };
 }
 
 const NODE_OMEGA = 26;
@@ -127,6 +155,8 @@ export class SceneAnimator {
   private readonly camPanY = createSpring(0);
   private readonly camZoom = createSpring(1);
   private hasInitialized = false;
+  private worldMoving = false;
+  private hitMapDirty = true;
 
   getCamera(): CameraState {
     return {
@@ -172,14 +202,15 @@ export class SceneAnimator {
     };
   }
 
-    getEdgeScreenMidpoint(edgeId: string): Point | null {
+  getEdgeScreenMidpoint(edgeId: string): Point | null {
     const anim = this.activeEdges.get(edgeId);
     if (!anim || anim.xs.length === 0) return null;
-    const pts: Point[] =
+    const anchor =
       anim.isSettled && anim.targetPoints.length >= 2
-        ? [...anim.targetPoints]
-        : anim.xs.map((sx, idx) => ({ x: sx.pos, y: anim.ys[idx]!.pos }));
-    const anchor = computeEdgeLabelAnchor(pts);
+        ? anim.targetLabelAnchor
+        : computeEdgeLabelAnchor(
+            anim.xs.map((sx, idx) => ({ x: sx.pos, y: anim.ys[idx]!.pos })),
+          );
     return {
       x: anchor.x * this.camZoom.pos + this.camPanX.pos,
       y: anchor.y * this.camZoom.pos + this.camPanY.pos,
@@ -193,6 +224,8 @@ export class SceneAnimator {
   ): void {
     const isInitial = !this.hasInitialized;
     this.hasInitialized = true;
+    this.hitMapDirty = true;
+    this.worldMoving = !isInitial;
 
     // Snapshot previous node instantaneous rects before updating activeNodes
     const prevRects = new Map<Fqn, Rect>();
@@ -311,6 +344,8 @@ export class SceneAnimator {
       {
         edge: LayoutScene["edges"][number];
         targetPoints: Point[];
+        targetLabelAnchor: Point;
+        targetBounds: Rect;
         samples: Point[];
       }
     >();
@@ -319,6 +354,8 @@ export class SceneAnimator {
       nextEdgeMap.set(lEdge.id, {
         edge: lEdge,
         targetPoints,
+        targetLabelAnchor: computeEdgeLabelAnchor(targetPoints),
+        targetBounds: computePointsBounds(targetPoints),
         samples: resamplePolyline(targetPoints, DEFAULT_EDGE_SAMPLES),
       });
     }
@@ -345,13 +382,18 @@ export class SceneAnimator {
     }
 
     // Update or spawn active edges (unzip-splitting from prior rolled-up edge)
-    for (const [id, { edge: lEdge, targetPoints, samples }] of nextEdgeMap) {
+    for (const [
+      id,
+      { edge: lEdge, targetPoints, targetLabelAnchor, targetBounds, samples },
+    ] of nextEdgeMap) {
       const reclaimed = this.exitingEdges.get(id);
       if (reclaimed) {
         this.exitingEdges.delete(id);
         reclaimed.isExiting = false;
         reclaimed.isSettled = false;
         reclaimed.targetPoints = targetPoints;
+        reclaimed.targetLabelAnchor = targetLabelAnchor;
+        reclaimed.targetBounds = targetBounds;
         reclaimed.edge = lEdge.edge;
         for (let i = 0; i < samples.length; i++) {
           retargetSpring(reclaimed.xs[i]!, samples[i]!.x);
@@ -366,6 +408,8 @@ export class SceneAnimator {
       if (existing) {
         existing.edge = lEdge.edge;
         existing.targetPoints = targetPoints;
+        existing.targetLabelAnchor = targetLabelAnchor;
+        existing.targetBounds = targetBounds;
         existing.isSettled = false;
         for (let i = 0; i < samples.length; i++) {
           retargetSpring(existing.xs[i]!, samples[i]!.x);
@@ -380,6 +424,8 @@ export class SceneAnimator {
           xs: samples.map((p) => createSpring(p.x)),
           ys: samples.map((p) => createSpring(p.y)),
           targetPoints,
+          targetLabelAnchor,
+          targetBounds,
           isSettled: true,
           opacity: createSpring(1),
           edge: lEdge.edge,
@@ -396,6 +442,8 @@ export class SceneAnimator {
           xs: samples.map((p, i) => createSpring(startSamples[i]!.x, p.x)),
           ys: samples.map((p, i) => createSpring(startSamples[i]!.y, p.y)),
           targetPoints,
+          targetLabelAnchor,
+          targetBounds,
           isSettled: false,
           opacity: createSpring(splitFromId ? 0.65 : 0, 1),
           edge: lEdge.edge,
@@ -415,71 +463,138 @@ export class SceneAnimator {
 
   /**
    * Advances all springs by `dtSeconds`. Returns true while any spring is still moving.
+   * Short-circuits world node/edge spring loops when already settled so camera pan/zoom
+   * does zero per-node physics work and zero SpatialHitMap invalidation.
    */
   step(dtSeconds: number): boolean {
-    let moving = false;
+    let camMoving = false;
 
-    if (stepSpring(this.camPanX, CAMERA_OMEGA, dtSeconds, 0.2, 0.5)) moving = true;
-    if (stepSpring(this.camPanY, CAMERA_OMEGA, dtSeconds, 0.2, 0.5)) moving = true;
+    if (stepSpring(this.camPanX, CAMERA_OMEGA, dtSeconds, 0.2, 0.5)) camMoving = true;
+    if (stepSpring(this.camPanY, CAMERA_OMEGA, dtSeconds, 0.2, 0.5)) camMoving = true;
     if (stepSpring(this.camZoom, CAMERA_OMEGA, dtSeconds, 0.0005, 0.002)) {
-      moving = true;
+      camMoving = true;
     }
 
+    let worldStillMoving = false;
+    if (
+      this.worldMoving ||
+      this.exitingNodes.size > 0 ||
+      this.exitingEdges.size > 0
+    ) {
+      this.hitMapDirty = true;
+
+      for (const anim of this.activeNodes.values()) {
+        if (stepSpring(anim.x, NODE_OMEGA, dtSeconds)) worldStillMoving = true;
+        if (stepSpring(anim.y, NODE_OMEGA, dtSeconds)) worldStillMoving = true;
+        if (stepSpring(anim.w, NODE_OMEGA, dtSeconds)) worldStillMoving = true;
+        if (stepSpring(anim.h, NODE_OMEGA, dtSeconds)) worldStillMoving = true;
+        if (stepSpring(anim.opacity, NODE_OMEGA, dtSeconds, 0.01, 0.05)) {
+          worldStillMoving = true;
+        }
+        if (stepSpring(anim.morph, NODE_OMEGA, dtSeconds, 0.01, 0.05)) {
+          worldStillMoving = true;
+        }
+      }
+
+      for (const [id, anim] of this.exitingNodes) {
+        let nodeMoving = false;
+        if (stepSpring(anim.x, NODE_OMEGA, dtSeconds)) nodeMoving = true;
+        if (stepSpring(anim.y, NODE_OMEGA, dtSeconds)) nodeMoving = true;
+        if (stepSpring(anim.w, NODE_OMEGA, dtSeconds)) nodeMoving = true;
+        if (stepSpring(anim.h, NODE_OMEGA, dtSeconds)) nodeMoving = true;
+        if (stepSpring(anim.opacity, NODE_OMEGA, dtSeconds, 0.01, 0.05)) {
+          nodeMoving = true;
+        }
+        if (!nodeMoving || anim.opacity.pos <= 0.02) {
+          this.exitingNodes.delete(id);
+        } else {
+          worldStillMoving = true;
+        }
+      }
+
+      for (const anim of this.activeEdges.values()) {
+        let edgeMoving = false;
+        for (let i = 0; i < anim.xs.length; i++) {
+          if (stepSpring(anim.xs[i]!, EDGE_OMEGA, dtSeconds)) edgeMoving = true;
+          if (stepSpring(anim.ys[i]!, EDGE_OMEGA, dtSeconds)) edgeMoving = true;
+        }
+        if (stepSpring(anim.opacity, EDGE_OMEGA, dtSeconds, 0.01, 0.05)) {
+          edgeMoving = true;
+        }
+        anim.isSettled = !edgeMoving;
+        if (edgeMoving) worldStillMoving = true;
+      }
+
+      for (const [id, anim] of this.exitingEdges) {
+        let edgeMoving = false;
+        for (let i = 0; i < anim.xs.length; i++) {
+          if (stepSpring(anim.xs[i]!, EDGE_OMEGA, dtSeconds)) edgeMoving = true;
+          if (stepSpring(anim.ys[i]!, EDGE_OMEGA, dtSeconds)) edgeMoving = true;
+        }
+        if (stepSpring(anim.opacity, EDGE_OMEGA, dtSeconds, 0.01, 0.05)) {
+          edgeMoving = true;
+        }
+        if (!edgeMoving || anim.opacity.pos <= 0.02) {
+          this.exitingEdges.delete(id);
+        } else {
+          worldStillMoving = true;
+        }
+      }
+
+      this.worldMoving = worldStillMoving;
+    }
+
+    return camMoving || worldStillMoving;
+  }
+
+  private rebuildWorldHitMap(): void {
+    const hitNodes: HitNodeInput[] = [];
     for (const anim of this.activeNodes.values()) {
-      if (stepSpring(anim.x, NODE_OMEGA, dtSeconds)) moving = true;
-      if (stepSpring(anim.y, NODE_OMEGA, dtSeconds)) moving = true;
-      if (stepSpring(anim.w, NODE_OMEGA, dtSeconds)) moving = true;
-      if (stepSpring(anim.h, NODE_OMEGA, dtSeconds)) moving = true;
-      if (stepSpring(anim.opacity, NODE_OMEGA, dtSeconds, 0.01, 0.05)) moving = true;
-      if (stepSpring(anim.morph, NODE_OMEGA, dtSeconds, 0.01, 0.05)) moving = true;
+      if (anim.isExiting || anim.opacity.pos < 0.15) continue;
+      const rect: Rect = {
+        x: anim.x.pos,
+        y: anim.y.pos,
+        width: Math.max(1, anim.w.pos),
+        height: Math.max(1, anim.h.pos),
+      };
+      hitNodes.push({
+        id: anim.id,
+        mode: anim.layoutNode.mode,
+        depth: anim.layoutNode.depth,
+        rect,
+        opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
+        isExiting: false,
+        actions: buildNodeActions(anim.layoutNode, rect),
+      });
     }
 
-    for (const [id, anim] of this.exitingNodes) {
-      let nodeMoving = false;
-      if (stepSpring(anim.x, NODE_OMEGA, dtSeconds)) nodeMoving = true;
-      if (stepSpring(anim.y, NODE_OMEGA, dtSeconds)) nodeMoving = true;
-      if (stepSpring(anim.w, NODE_OMEGA, dtSeconds)) nodeMoving = true;
-      if (stepSpring(anim.h, NODE_OMEGA, dtSeconds)) nodeMoving = true;
-      if (stepSpring(anim.opacity, NODE_OMEGA, dtSeconds, 0.01, 0.05)) {
-        nodeMoving = true;
-      }
-      if (!nodeMoving || anim.opacity.pos <= 0.02) {
-        this.exitingNodes.delete(id);
-      } else {
-        moving = true;
-      }
-    }
-
+    const hitEdges: HitEdgeInput[] = [];
     for (const anim of this.activeEdges.values()) {
-      let edgeMoving = false;
-      for (let i = 0; i < anim.xs.length; i++) {
-        if (stepSpring(anim.xs[i]!, EDGE_OMEGA, dtSeconds)) edgeMoving = true;
-        if (stepSpring(anim.ys[i]!, EDGE_OMEGA, dtSeconds)) edgeMoving = true;
-      }
-      if (stepSpring(anim.opacity, EDGE_OMEGA, dtSeconds, 0.01, 0.05)) {
-        edgeMoving = true;
-      }
-      anim.isSettled = !edgeMoving;
-      if (edgeMoving) moving = true;
+      if (anim.isExiting || anim.opacity.pos < 0.15) continue;
+      const settled = anim.isSettled && anim.targetPoints.length >= 2;
+      const renderPts: readonly Point[] = settled
+        ? anim.targetPoints
+        : simplifyCollinear(
+            anim.xs.map((sx, idx) => ({
+              x: sx.pos,
+              y: anim.ys[idx]!.pos,
+            })),
+            0.7,
+          );
+      if (renderPts.length < 2) continue;
+      hitEdges.push({
+        id: anim.id,
+        points: renderPts,
+        labelAnchor: settled
+          ? anim.targetLabelAnchor
+          : computeEdgeLabelAnchor(renderPts),
+        opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
+        isExiting: false,
+        edge: anim.edge,
+      });
     }
 
-    for (const [id, anim] of this.exitingEdges) {
-      let edgeMoving = false;
-      for (let i = 0; i < anim.xs.length; i++) {
-        if (stepSpring(anim.xs[i]!, EDGE_OMEGA, dtSeconds)) edgeMoving = true;
-        if (stepSpring(anim.ys[i]!, EDGE_OMEGA, dtSeconds)) edgeMoving = true;
-      }
-      if (stepSpring(anim.opacity, EDGE_OMEGA, dtSeconds, 0.01, 0.05)) {
-        edgeMoving = true;
-      }
-      if (!edgeMoving || anim.opacity.pos <= 0.02) {
-        this.exitingEdges.delete(id);
-      } else {
-        moving = true;
-      }
-    }
-
-    return moving;
+    this.hitMap.rebuild(hitNodes, hitEdges);
   }
 
   buildFrame(
@@ -538,32 +653,20 @@ export class SceneAnimator {
 
     const allEdges: DisplayEdgeItem[] = [];
     const emitEdge = (anim: AnimatedEdge): void => {
-      const renderPts: readonly Point[] =
-        anim.isSettled && !anim.isExiting && anim.targetPoints.length >= 2
-          ? anim.targetPoints
-          : simplifyCollinear(
-              anim.xs.map((sx, idx) => ({
-                x: sx.pos,
-                y: anim.ys[idx]!.pos,
-              })),
-              0.7,
-            );
-      let minX = Number.POSITIVE_INFINITY;
-      let minY = Number.POSITIVE_INFINITY;
-      let maxX = Number.NEGATIVE_INFINITY;
-      let maxY = Number.NEGATIVE_INFINITY;
-      for (const p of renderPts) {
-        minX = Math.min(minX, p.x);
-        minY = Math.min(minY, p.y);
-        maxX = Math.max(maxX, p.x);
-        maxY = Math.max(maxY, p.y);
+      const settled = anim.isSettled && !anim.isExiting && anim.targetPoints.length >= 2;
+      if (settled && !rectsIntersect(anim.targetBounds, worldViewport)) {
+        return;
       }
-      if (
-        !rectsIntersect(
-          { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 },
-          worldViewport,
-        )
-      ) {
+      const renderPts: readonly Point[] = settled
+        ? anim.targetPoints
+        : simplifyCollinear(
+            anim.xs.map((sx, idx) => ({
+              x: sx.pos,
+              y: anim.ys[idx]!.pos,
+            })),
+            0.7,
+          );
+      if (!settled && !rectsIntersect(computePointsBounds(renderPts), worldViewport)) {
         return;
       }
       allEdges.push({
@@ -571,7 +674,9 @@ export class SceneAnimator {
         source: anim.source,
         target: anim.target,
         points: renderPts,
-        labelAnchor: computeEdgeLabelAnchor(renderPts),
+        labelAnchor: settled
+          ? anim.targetLabelAnchor
+          : computeEdgeLabelAnchor(renderPts),
         opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
         isSpotlighted: anim.edge.isSpotlighted,
         isHovered: interaction.hoveredEdgeId === anim.id,
@@ -584,7 +689,10 @@ export class SceneAnimator {
     for (const anim of this.activeEdges.values()) emitEdge(anim);
     for (const anim of this.exitingEdges.values()) emitEdge(anim);
 
-    this.hitMap.rebuild(allNodes, allEdges);
+    if (this.hitMapDirty) {
+      this.rebuildWorldHitMap();
+      this.hitMapDirty = false;
+    }
 
     return {
       displayList: {

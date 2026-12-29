@@ -1,0 +1,36 @@
+deployment {
+  env prod {
+    instanceOf commerce_core.checkout.pipeline.saga_coord.step_engine
+    instanceOf ledger_vault.posting_api
+  }
+}
+
+views {
+  view index {
+    title 'Enterprise Landscape'
+    include *
+  }
+
+  view commerce_overview of commerce_core {
+    title 'Commerce Platform Overview'
+    include *
+  }
+
+  view checkout_deep of commerce_core.checkout {
+    title 'Checkout Pipeline Deep Dive'
+    include *
+    include -> commerce_core.checkout ->
+  }
+
+  view full_mesh {
+    title 'Full Unfurled Mesh'
+    include **
+    exclude legacy_erp
+  }
+
+  dynamic view checkout_sequence {
+    title 'Checkout Flow (Ignored Dynamic)'
+    customer -> web_portal 'Click Pay'
+    web_portal -> commerce_core.api_edge.gateway 'Submit cart'
+  }
+}

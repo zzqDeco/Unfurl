@@ -274,28 +274,56 @@ export function projectFrontier(
   };
 }
 
+export const MAX_EDGE_UNFURL_CONTAINERS = 60;
+
 /**
  * Computes the minimal expansion set that unfurls both endpoints of a bundled edge
  * (or one selected atomic relation within it) down to exact caller & callee nodes.
+ * Capped at `maxNewlyExpandedContainers` shallowest-first so mega-edges cannot
+ * explode layout time.
  */
 export function computeEdgeUnfurlExpansion(
   model: ArchModel,
   currentExpanded: ReadonlySet<Fqn>,
   edge: ProjectedEdge,
   atomicRelationId?: string,
+  maxNewlyExpandedContainers = MAX_EDGE_UNFURL_CONTAINERS,
 ): Set<Fqn> {
   const next = new Set<Fqn>(currentExpanded);
   const targetRels = atomicRelationId
     ? edge.atomicRelations.filter((r) => r.id === atomicRelationId)
     : edge.atomicRelations;
 
+  const candidateDepth = new Map<Fqn, number>();
+  const collectAncestors = (endpoint: Fqn): void => {
+    const chain = getStrictAncestors(model, endpoint).reverse();
+    for (let depth = 0; depth < chain.length; depth++) {
+      const anc = chain[depth]!;
+      if (next.has(anc)) continue;
+      const prevDepth = candidateDepth.get(anc);
+      if (prevDepth === undefined || depth < prevDepth) {
+        candidateDepth.set(anc, depth);
+      }
+    }
+  };
+
   for (const rel of targetRels) {
-    for (const anc of getStrictAncestors(model, rel.source)) {
+    collectAncestors(rel.source);
+    collectAncestors(rel.target);
+  }
+
+  if (candidateDepth.size <= maxNewlyExpandedContainers) {
+    for (const anc of candidateDepth.keys()) {
       next.add(anc);
     }
-    for (const anc of getStrictAncestors(model, rel.target)) {
-      next.add(anc);
-    }
+    return next;
+  }
+
+  const prioritized = [...candidateDepth.entries()]
+    .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+    .slice(0, Math.max(0, maxNewlyExpandedContainers));
+  for (const [anc] of prioritized) {
+    next.add(anc);
   }
   return next;
 }

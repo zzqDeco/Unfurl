@@ -103,15 +103,27 @@ function normalizeLine(raw: string | null | undefined): LineStyle {
   return "solid";
 }
 
+export const MAX_PRESET_EXPANDED_CONTAINERS = 120;
+
 function getStrictAncestorsFromMap(
   elements: Readonly<Record<Fqn, ElementSpec>>,
   id: Fqn,
 ): Fqn[] {
   const out: Fqn[] = [];
   let cursor = elements[id]?.parentId ?? null;
+  let hops = 0;
+  let visited: Set<Fqn> | null = null;
   while (cursor !== null) {
+    if (hops >= 64) {
+      visited ??= new Set<Fqn>([id, ...out]);
+      if (visited.has(cursor) || hops >= 1024) {
+        break;
+      }
+      visited.add(cursor);
+    }
     out.push(cursor);
     cursor = elements[cursor]?.parentId ?? null;
+    hops += 1;
   }
   return out;
 }
@@ -207,10 +219,22 @@ export function normalizeLikeC4Model(model: LikeC4ComputedModelLike): ArchModel 
         }
       }
     }
+    const orderedExpanded = [...expanded];
+    if (orderedExpanded.length > MAX_PRESET_EXPANDED_CONTAINERS) {
+      orderedExpanded.sort((a, b) => {
+        const depthDiff =
+          getStrictAncestorsFromMap(elements, a).length -
+          getStrictAncestorsFromMap(elements, b).length;
+        return depthDiff !== 0 ? depthDiff : a.localeCompare(b);
+      });
+      orderedExpanded.length = MAX_PRESET_EXPANDED_CONTAINERS;
+    }
+    orderedExpanded.sort();
+
     presets.push({
       id: view.id,
       title: view.title && view.title.length > 0 ? view.title : view.id,
-      expandedIds: [...expanded].sort(),
+      expandedIds: orderedExpanded,
       rootScope: null,
     });
   }

@@ -369,4 +369,72 @@ describe("@unfurl/renderer headless core", () => {
     expect(findSpatialNeighbor(s1, asFqn("mall"), "DOWN")).toBe(asFqn("mall.api"));
     expect(findSpatialNeighbor(s1, asFqn("mall.api"), "RIGHT")).toBe(asFqn("pay"));
   });
+
+  test("SpatialHitMap hits exact L-bend labelAnchor and skips RBush rebuilds during settled camera pan/zoom", () => {
+    const animator = new SceneAnimator();
+    const s0 = makeSimpleScene(false);
+    // Override edge with a wide 3-point L-bend below the cards whose corner is (460, 260)
+    const lBendScene: LayoutScene = {
+      ...s0,
+      edges: [
+        {
+          ...s0.edges[0]!,
+          points: [
+            { x: 240, y: 260 },
+            { x: 460, y: 260 },
+            { x: 460, y: 500 },
+          ],
+        },
+      ],
+    };
+
+    const emptyLineage: TransitionLineage = {
+      enteredFrom: new Map(),
+      exitedInto: new Map(),
+      edgeSplitFrom: new Map(),
+      edgeMergedInto: new Map(),
+    };
+    // Initial small viewport shows only the left card ('mall'), leaving 'pay' (x=360..580) off-screen
+    animator.transitionTo(lBendScene, emptyLineage, { panX: 0, panY: 0, zoom: 1 });
+    const f0 = animator.buildFrame(300, 400, {
+      hoveredNodeId: null,
+      hoveredEdgeId: null,
+      selectedNodeId: null,
+      selectedEdgeId: null,
+    });
+    const rebuildsAfterInitial = f0.hitMap.getRebuildCount();
+    expect(rebuildsAfterInitial).toBe(1);
+
+    // Horizontal segment (220px, weighted 1.25x for readable text) beats vertical (240px), so labelAnchor sits at (350, 260)
+    const labelAnchor = computeEdgeLabelAnchor(lBendScene.edges[0]!.points);
+    expect(labelAnchor).toEqual({ x: 350, y: 260 });
+    // 12px above the horizontal segment (outside 9px wire tolerance) hits via labelAnchor capsule
+    expect(f0.hitMap.pick(350, 248, 1)).toEqual({
+      type: "edge",
+      edgeId: "edge:mall->pay",
+    });
+    // 12px above the corner vertex (460, 260) in empty space must NOT false-hit (verifies corner-index bug is fixed)
+    expect(f0.hitMap.pick(460, 248, 1)).toBeNull();
+    // Empty space far from both segments and labelAnchor must NOT false-hit
+    expect(f0.hitMap.pick(350, 380, 1)).toBeNull();
+
+    // Pan camera across 30 settled frames without mutating nodes/edges -> ZERO RBush rebuilds
+    for (let i = 1; i <= 30; i++) {
+      animator.setCameraImmediate({ panX: -i * 10, panY: 0, zoom: 1 });
+      animator.step(1 / 60);
+      animator.buildFrame(300, 400, {
+        hoveredNodeId: null,
+        hoveredEdgeId: null,
+        selectedNodeId: null,
+        selectedEdgeId: null,
+      });
+    }
+    expect(animator.getHitMap().getRebuildCount()).toBe(rebuildsAfterInitial);
+
+    // Node 'pay' was off-screen in frame 0, yet world-space RBush still picks it accurately after panning
+    expect(animator.getHitMap().pick(420, 60, 1)).toEqual({
+      type: "node",
+      nodeId: asFqn("pay"),
+    });
+  });
 });
