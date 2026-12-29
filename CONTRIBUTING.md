@@ -28,12 +28,13 @@ apps/web ──► packages/renderer ────────────┼─�
 
 ## 2. Local Verification Matrix
 
-Run all gates locally before opening a pull request:
+Run all gates locally before opening or updating any pull request:
 
 ```sh
+bun run check:versions
 bun run typecheck
 bun run test:arch
-bun test packages/ tests/arch.test.ts
+bun test packages/ tests/arch.test.ts tests/corpus-and-scale.test.ts
 bun run build
 bun run smoke:cli
 bun run test:e2e
@@ -47,24 +48,38 @@ bun run check
 
 ---
 
-## 3. Branching, Pull Requests & Immutable Releases (GitButler Workflow)
+## 3. Standardized PR & Immutable Release SOP (GitButler Workflow)
 
 1. **Trunk-Based Development (`main`)**:
    - `main` is the sole long-lived development branch (no `dev` or `staging` branches).
-   - Protected by GitHub Repository Rulesets requiring Pull Requests, linear squash-merge history, and green `Verify Workspace & E2E` CI status checks.
-2. **GitButler Native Branches & Stacks**:
+   - Protected by GitHub Repository Rulesets (`main-protection`, zero bypasses) requiring Pull Requests, linear **squash-only** merge history, and a green **`Verify Workspace & E2E`** CI status check.
+2. **Self-Contained Branches & Stacked PRs (GitButler Mandatory)**:
+   - Every virtual branch (`feat/*`, `fix/*`, `perf/*`, `refactor/*`, `test/*`, `docs/*`, `chore/*`, `ci/*`) MUST independently pass `bun run check` before opening a PR—even when stacked with `--above`—so every PR in a stack can pass CI and squash-merge bottom-up without breaking `main`.
    - Create focused branches with `but commit -b <type>/<topic> -m "<type>(<scope>): <subject>" <ids...>`.
-   - Stack dependent milestones with `but branch new <child> --above <parent>`.
-   - Publish single PRs or entire stacks with `but pr new <branch>` / `but pr new <top-branch> -t` (never `gh pr create` on stacked branches).
-   - Sync after squash-merge with `but pull`.
-3. **Conventional Commits**:
-   - Format: `<type>(<scope>): <subject>`
+   - Stack dependent milestones with `but commit --above <parent-branch> -b <child-branch> -m "<msg>" <ids...>` (or `but branch new <child> --above <parent>`).
+   - Open single or stacked PRs exclusively with `but pr new <branch> -m $'<type>(<scope>): <subject>\n\n<summary>'` (never `gh pr create` on stacked branches, and avoid `-t` on multi-commit branches so PR titles stay Conventional Commit compliant).
+3. **Conventional Commit PR Titles & Commits (CI-Enforced)**:
+   - Format: `<type>(<scope>): <subject>` (enforced automatically by `.github/workflows/ci.yml` on every PR open/edit/sync because squash-merge makes the PR title the permanent `main` commit message).
    - Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `chore`, `ci`
-   - Scopes: `contracts`, `c4-loader`, `projection`, `layout`, `renderer`, `web`, `cli`, `arch`, `release`, `repo`
-4. **Immutable Releases (`release/vMAJOR.MINOR.PATCH`)**:
-   - Bump `version` in `package.json` via a normal PR to `main`.
-   - Cut a permanent `release/vMAJOR.MINOR.PATCH` branch targeting that exact verified `main` SHA.
-   - Pushing `release/v*` triggers `.github/workflows/release.yml`, which validates immutability, exact `main` parity, version match, runs `bun run check`, packages release artifacts + SHA-256 checksums, creates permanent tag `vMAJOR.MINOR.PATCH`, and publishes the GitHub Release.
+   - Scopes: `contracts`, `c4-loader`, `projection`, `layout`, `renderer`, `studio`, `web`, `cli`, `corpus`, `arch`, `release`, `repo`
+4. **Bottom-Up Squash Merge & Stack Sync**:
+   - Wait for `Verify Workspace & E2E` to pass (`gh pr checks <num> --watch`).
+   - Merge bottom-up via `bun run pr:merge <num>` (validates Conventional Commit PR title + green CI and submits GitHub's `/merge-async` squash-merge REST API, which works uniformly for both single PRs and GitButler native GitHub stacked PRs where synchronous `gh pr merge` is rejected by GitHub).
+   - Immediately sync locally with `but pull` (drops `[integrated]` branches and rebases remaining stacked branches cleanly onto updated `main`), then run `but push <top-branch>` if upper PRs remain open.
+5. **Two-Step Immutable Releases (`release/vMAJOR.MINOR.PATCH`)**:
+   - **Step A — Version Bump PR** (skip if `main` already carries the target unreleased version, e.g., initial `0.1.0`):
+     ```sh
+     bun run release:bump X.Y.Z
+     bun run check
+     but commit -b chore/release-vX.Y.Z -m "chore(release): bump version to vX.Y.Z" package.json packages/ apps/
+     but pr new chore/release-vX.Y.Z -m $'chore(release): bump version to vX.Y.Z\n\nBump all workspace manifests to vX.Y.Z.'
+     ```
+     Squash-merge once CI is green, run `but pull`, and wait for `main` push CI to pass.
+   - **Step B — Cut Immutable Release Branch**:
+     ```sh
+     bun run release:cut
+     ```
+     `release:cut` verifies workspace version parity, confirms `main` HEAD matches that exact version and passed `Verify Workspace & E2E`, and cuts `refs/heads/release/vX.Y.Z` directly from `main` via GitHub API. This triggers `.github/workflows/release.yml` to run `bun run check`, package `unfurl-vX.Y.Z-web.tar.gz` + `SHA256SUMS.txt`, create permanent tag `vX.Y.Z`, and publish the GitHub Release.
    - Never delete, force-push, or append commits to published `release/v*` branches or `v*` tags.
 
 ---

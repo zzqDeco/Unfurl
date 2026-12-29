@@ -4,14 +4,14 @@ on:
   push:
     branches: ["main"]
   pull_request:
-    branches: ["main"]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -19,6 +19,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Enforce Conventional Commit PR title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ ! "$PR_TITLE" =~ ^(feat|fix|perf|refactor|test|docs|chore|ci)(\([a-z0-9,/_-]+\))?!?:[[:space:]].+ ]]; then
+            echo "PR title must follow Conventional Commits: <type>(<scope>): <subject>" >&2
+            echo "Received: $PR_TITLE" >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

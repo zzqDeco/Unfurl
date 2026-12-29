@@ -5,8 +5,9 @@
 - **Zero-React Per-Frame Rendering**: Canvas pan, zoom, spring physics, polyline morphing, and painting live entirely inside `@unfurl/renderer`. React (`apps/web`) only subscribes to low-frequency UI state via `useSyncExternalStore` for floating HUD overlays (`EdgeUnfurlPopover`, `NodeInspectorHud`, `TopBarHud`, `CommandSearchModal`).
 - **AST-Enforced Architecture Boundaries**: `tests/arch.test.ts` parses TypeScript imports across all packages and fails CI if any package violates unidirectional layering.
 - **Mental-Map & Focal-Anchor Stability**: Expanding or collapsing a node must seed ELK `semiInteractive` coordinates from prior positions and compensate camera pan so the clicked node's anchor remains stationary in screen space.
-- **Trunk-Based GitButler & Immutable Releases**:
-  - `main` is the only ongoing development branch (protected by GitHub Repository Rulesets: PR required, linear squash-merge history, green CI).
-  - Use GitButler (`but`) for all version-control writes—use focused virtual branches (`feat/*`, `fix/*`, `perf/*`, `refactor/*`, `docs/*`, `test/*`, `chore/*`) and stacked branches (`--above`); never use raw `git` write commands or `gh pr create` for stacked branches.
-  - `release/vX.Y.Z` branches and `vX.Y.Z` tags are permanent immutable archives cut strictly from verified `main`. Never delete, force-push, or append commits to published releases.
-- **Verification Discipline**: Run `bun run check` (`typecheck`, `test:arch`, `bun test`, `build`, `smoke:cli`, `test:e2e`) before opening or merging a PR.
+- **Trunk-Based GitButler, Standardized PRs & Immutable Releases**:
+  - `main` is the only ongoing development branch (protected by GitHub Repository Rulesets: PR required, linear squash-merge history, green `Verify Workspace & E2E` CI, zero bypasses).
+  - Use GitButler (`but`) for all version-control writes—use focused virtual branches (`feat/*`, `fix/*`, `perf/*`, `refactor/*`, `docs/*`, `test/*`, `chore/*`, `ci/*`) and stacked branches (`--above`); never use raw `git` write commands or `gh pr create` for stacked branches.
+  - Every PR branch (including each layer of a stack) must pass `bun run check` independently and carry a Conventional Commit PR title (`<type>(<scope>): <subject>`, enforced by CI). Open PRs via `but pr new <branch> -m $'...'`, merge bottom-up via `bun run pr:merge <num>` (GitHub `/merge-async` squash-merge), and immediately sync locally with `but pull`.
+  - Cut permanent immutable releases strictly from verified `main` via `bun run release:bump X.Y.Z` (in a normal PR when incrementing versions) followed by `bun run release:cut` (which creates `release/vX.Y.Z` and triggers `.github/workflows/release.yml`). Never delete, force-push, or append commits to published `release/v*` branches or `v*` tags.
+- **Verification Discipline**: Run `bun run check` (`check:versions`, `typecheck`, `test:arch`, `bun test`, `build`, `smoke:cli`, `test:e2e`) before opening or merging any PR.
