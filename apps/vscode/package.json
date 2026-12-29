@@ -1,0 +1,67 @@
+{
+  "name": "unfurl-vscode",
+  "displayName": "Unfurl — In-Place Architecture Canvas",
+  "description": "120fps in-place unfurling C4 architecture canvas for LikeC4 (.c4), TypeScript monorepos, Docker Compose, and Kubernetes manifests with bidirectional code navigation.",
+  "version": "0.2.0",
+  "publisher": "zzqdeco",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "likec4",
+    "c4",
+    "architecture",
+    "diagram",
+    "unfurl",
+    "kubernetes",
+    "docker-compose"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zzqDeco/Unfurl.git"
+  },
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onLanguage:likec4",
+    "workspaceContains:**/*.c4",
+    "onCommand:unfurl.openCanvas",
+    "onCommand:unfurl.revealAtCursor",
+    "onCommand:unfurl.exportSvg"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "unfurl.openCanvas",
+        "title": "Unfurl: Open Architecture Canvas"
+      },
+      {
+        "command": "unfurl.revealAtCursor",
+        "title": "Unfurl: Reveal Element at Cursor"
+      },
+      {
+        "command": "unfurl.exportSvg",
+        "title": "Unfurl: Export Current Canvas to SVG"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "unfurl.openCanvas",
+        "key": "ctrl+alt+u",
+        "mac": "cmd+alt+u"
+      }
+    ]
+  },
+  "dependencies": {
+    "@unfurl/contracts": "workspace:*",
+    "@unfurl/extractors": "workspace:*",
+    "@unfurl/sdk": "workspace:*"
+  }
+}

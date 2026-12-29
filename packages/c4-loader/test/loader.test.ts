@@ -109,6 +109,14 @@ describe("@unfurl/c4-loader", () => {
     );
     expect(model.relations.length).toBeGreaterThanOrEqual(20);
     expect(model.presets.length).toBeGreaterThanOrEqual(2);
+
+    // Official LikeC4 AST sourceLocation metadata populated for bidirectional IDE navigation
+    const sagaLoc = model.elements[asFqn("mall.orders.saga")]?.sourceLocation;
+    expect(sagaLoc).toBeDefined();
+    expect(sagaLoc!.file.endsWith("architecture.c4")).toBe(true);
+    expect(sagaLoc!.line).toBeGreaterThan(50);
+    const locatedRel = model.relations.find((r) => Boolean(r.sourceLocation));
+    expect(locatedRel?.sourceLocation?.line).toBeGreaterThan(100);
   });
 
   test("loads a single .c4 file path directly", async () => {

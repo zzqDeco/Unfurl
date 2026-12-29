@@ -18,6 +18,12 @@ import {
   type LayoutDirection,
 } from "@unfurl/contracts";
 import { loadArchModelFromWorkspace } from "@unfurl/c4-loader";
+import {
+  detectSourceKind,
+  extractFromInfraManifests,
+  extractFromTsWorkspace,
+  type ExtractorSourceKind,
+} from "@unfurl/extractors";
 import { computeArchDiff } from "@unfurl/projection";
 import type { CanvasThemeMode } from "@unfurl/renderer/core";
 import chokidar from "chokidar";
@@ -40,22 +46,42 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
 function printHelp(): void {
   console.log(
     "Usage:\n" +
-      "  unfurl [workspace] [--port 4321] [--check]\n" +
-      "  unfurl export <target> --out <file.svg> [--theme dark|light] [--direction RIGHT|DOWN] [--expand a,b] [--root id]\n" +
-      "  unfurl build <target> --out <dir-or-html> [--single-file] [--title <title>]\n" +
-      "  unfurl diff <base> <head> [--port 4321] [--export <file.svg>] [--single-file --out <file.html>] [--only-changes]\n" +
-      "  unfurl diff --git <baseRef> [headRef] [subDir] [--port 4321] [--export <file.svg>] [--single-file --out <file.html>]\n" +
-      "  unfurl dump-json <target>\n",
+      "  unfurl [workspace] [--from auto|c4|ts|infra|json] [--port 4321] [--check]\n" +
+      "  unfurl export <target> --out <file.svg> [--from auto|c4|ts|infra|json] [--theme dark|light] [--direction RIGHT|DOWN] [--expand a,b] [--root id]\n" +
+      "  unfurl build <target> --out <dir-or-html> [--from auto|c4|ts|infra|json] [--single-file] [--title <title>]\n" +
+      "  unfurl diff <base> <head> [--from auto|c4|ts|infra|json] [--port 4321] [--export <file.svg>] [--single-file --out <file.html>] [--only-changes]\n" +
+      "  unfurl diff --git <baseRef> [headRef] [subDir] [--from auto|c4|ts|infra|json] [--port 4321] [--export <file.svg>] [--single-file --out <file.html>]\n" +
+      "  unfurl dump-json <target> [--from auto|c4|ts|infra|json]\n",
   );
 }
 
-async function loadTargetModel(targetPath: string): Promise<ArchModel> {
+type SourceFromArg = "auto" | ExtractorSourceKind;
+
+function parseFromFlag(raw: string): SourceFromArg {
+  if (raw === "c4" || raw === "ts" || raw === "infra" || raw === "json") {
+    return raw;
+  }
+  return "auto";
+}
+
+async function loadTargetModel(
+  targetPath: string,
+  from: SourceFromArg = "auto",
+): Promise<ArchModel> {
   const abs = resolve(targetPath);
   if (!existsSync(abs)) {
     throw new Error(`Target path does not exist: '${abs}'`);
   }
-  if (statSync(abs).isFile() && abs.endsWith(".json")) {
+  const kind: ExtractorSourceKind =
+    from === "auto" ? detectSourceKind(abs) : from;
+  if (kind === "json") {
     return JSON.parse(readFileSync(abs, "utf8")) as ArchModel;
+  }
+  if (kind === "ts") {
+    return extractFromTsWorkspace(abs);
+  }
+  if (kind === "infra") {
+    return extractFromInfraManifests(abs);
   }
   return await loadArchModelFromWorkspace(abs);
 }
@@ -164,7 +190,11 @@ function startStudioServer(options: {
       if (
         !filePath.endsWith(".c4") &&
         !filePath.endsWith(".likec4") &&
-        !filePath.endsWith(".json")
+        !filePath.endsWith(".json") &&
+        !filePath.endsWith(".ts") &&
+        !filePath.endsWith(".tsx") &&
+        !filePath.endsWith(".yml") &&
+        !filePath.endsWith(".yaml")
       ) {
         return;
       }
@@ -202,11 +232,14 @@ async function handleExport(argv: readonly string[]): Promise<void> {
   let expandedIds: Fqn[] = [];
   let rootScope: Fqn | null = null;
   let title: string | undefined;
+  let from: SourceFromArg = "auto";
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if ((arg === "--out" || arg === "-o") && argv[i + 1]) {
       outFile = argv[++i]!;
+    } else if (arg === "--from" && argv[i + 1]) {
+      from = parseFromFlag(argv[++i]!);
     } else if (arg === "--theme" && argv[i + 1]) {
       theme = argv[++i]! === "light" ? "light" : "dark";
     } else if (arg === "--direction" && argv[i + 1]) {
@@ -231,7 +264,7 @@ async function handleExport(argv: readonly string[]): Promise<void> {
     process.exit(1);
   }
 
-  const model = await loadTargetModel(target);
+  const model = await loadTargetModel(target, from);
   const svg = await renderModelToSvg(model, {
     theme,
     direction,
@@ -260,11 +293,14 @@ async function handleBuild(argv: readonly string[]): Promise<void> {
   let outPath = "";
   let singleFile = false;
   let title: string | undefined;
+  let from: SourceFromArg = "auto";
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if ((arg === "--out" || arg === "-o") && argv[i + 1]) {
       outPath = argv[++i]!;
+    } else if (arg === "--from" && argv[i + 1]) {
+      from = parseFromFlag(argv[++i]!);
     } else if (arg === "--single-file") {
       singleFile = true;
     } else if (arg === "--title" && argv[i + 1]) {
@@ -280,7 +316,7 @@ async function handleBuild(argv: readonly string[]): Promise<void> {
   }
 
   const absTarget = resolve(target);
-  const model = await loadTargetModel(absTarget);
+  const model = await loadTargetModel(absTarget, from);
   const wsTitle = title ?? basename(absTarget);
   const workspaces = [
     {
@@ -330,12 +366,15 @@ async function handleDiff(argv: readonly string[]): Promise<void> {
   let singleFile = false;
   let theme: CanvasThemeMode = "dark";
   let onlyChanges = false;
+  let from: SourceFromArg = "auto";
   const positional: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--git") {
       useGit = true;
+    } else if (arg === "--from" && argv[i + 1]) {
+      from = parseFromFlag(argv[++i]!);
     } else if (arg === "--port" && argv[i + 1]) {
       port = Number.parseInt(argv[++i]!, 10) || 4321;
     } else if (arg === "--export" && argv[i + 1]) {
@@ -371,14 +410,17 @@ async function handleDiff(argv: readonly string[]): Promise<void> {
       }
       const baseDir = extractGitRefToTempDir(baseRef, subDir);
       cleanupDirs.push(subDir ? resolve(baseDir, "..") : baseDir);
-      baseModel = await loadTargetModel(baseDir);
+      baseModel = await loadTargetModel(baseDir, from);
 
       if (headRef === "WORKTREE") {
-        headModel = await loadTargetModel(subDir ? resolve(subDir) : process.cwd());
+        headModel = await loadTargetModel(
+          subDir ? resolve(subDir) : process.cwd(),
+          from,
+        );
       } else {
         const headDir = extractGitRefToTempDir(headRef, subDir);
         cleanupDirs.push(subDir ? resolve(headDir, "..") : headDir);
-        headModel = await loadTargetModel(headDir);
+        headModel = await loadTargetModel(headDir, from);
       }
       label = `${baseRef}..${headRef}`;
     } else {
@@ -388,8 +430,8 @@ async function handleDiff(argv: readonly string[]): Promise<void> {
         console.error("Usage: unfurl diff <basePath> <headPath>");
         process.exit(1);
       }
-      baseModel = await loadTargetModel(basePath);
-      headModel = await loadTargetModel(headPath);
+      baseModel = await loadTargetModel(basePath, from);
+      headModel = await loadTargetModel(headPath, from);
       label = `${basename(resolve(basePath))} → ${basename(resolve(headPath))}`;
     }
   } finally {
@@ -460,8 +502,17 @@ async function handleDiff(argv: readonly string[]): Promise<void> {
 }
 
 async function handleDumpJson(argv: readonly string[]): Promise<void> {
-  const target = argv.find((a) => !a.startsWith("-")) ?? ".";
-  const model = await loadTargetModel(target);
+  let target = ".";
+  let from: SourceFromArg = "auto";
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--from" && argv[i + 1]) {
+      from = parseFromFlag(argv[++i]!);
+    } else if (!arg.startsWith("-")) {
+      target = arg;
+    }
+  }
+  const model = await loadTargetModel(target, from);
   process.stdout.write(`${JSON.stringify(model)}\n`);
   process.exit(0);
 }
@@ -470,11 +521,14 @@ async function handleServeOrCheck(argv: readonly string[]): Promise<void> {
   let targetDir = ".";
   let port = 4321;
   let checkOnly = false;
+  let from: SourceFromArg = "auto";
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--check") {
       checkOnly = true;
+    } else if (arg === "--from" && argv[i + 1]) {
+      from = parseFromFlag(argv[++i]!);
     } else if (arg === "--port" && argv[i + 1]) {
       port = Number.parseInt(argv[++i]!, 10) || 4321;
     } else if (!arg.startsWith("-")) {
@@ -485,7 +539,7 @@ async function handleServeOrCheck(argv: readonly string[]): Promise<void> {
   const absTarget = resolve(targetDir);
   let currentModel: ArchModel;
   try {
-    currentModel = await loadTargetModel(absTarget);
+    currentModel = await loadTargetModel(absTarget, from);
   } catch (err) {
     console.error(
       JSON.stringify({
@@ -533,7 +587,7 @@ async function handleServeOrCheck(argv: readonly string[]): Promise<void> {
     }),
     onReload: async () => {
       try {
-        currentModel = await loadTargetModel(absTarget);
+        currentModel = await loadTargetModel(absTarget, from);
         lastWarning = null;
       } catch (err) {
         lastWarning = err instanceof Error ? err.message : String(err);

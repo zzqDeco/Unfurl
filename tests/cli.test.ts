@@ -119,6 +119,16 @@ describe("@unfurl/cli export, build, diff, and dump-json", () => {
       const diffSvg = readFileSync(diffSvgOut, "utf8");
       expect(diffSvg).toContain("Pay v2");
       expect(diffSvg).toContain("#FBBF24");
+
+      // 5. dump-json --from ts self-extracts this monorepo end-to-end
+      const selfJsonRaw = execFileSync(
+        "bun",
+        ["run", CLI_ENTRY, "dump-json", REPO_ROOT, "--from", "ts"],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      const selfModel = JSON.parse(selfJsonRaw) as ArchModel;
+      expect(Object.keys(selfModel.elements)).toContain("packages.contracts");
+      expect(selfModel.relations.length).toBeGreaterThan(15);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

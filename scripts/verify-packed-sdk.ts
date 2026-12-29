@@ -54,6 +54,26 @@ function main(): void {
     );
   }
 
+  const vsixPath = join(DIST_PACKAGES, `unfurl-vscode-${version}.vsix`);
+  if (existsSync(vsixPath)) {
+    const listing = execFileSync("unzip", ["-l", vsixPath], {
+      encoding: "utf8",
+    });
+    for (const requiredEntry of [
+      "[Content_Types].xml",
+      "extension.vsixmanifest",
+      "extension/package.json",
+      "extension/dist/extension.cjs",
+      "extension/dist/webview.js",
+    ]) {
+      if (!listing.includes(requiredEntry)) {
+        throw new Error(
+          `VSIX archive '${vsixPath}' is missing required entry '${requiredEntry}'`,
+        );
+      }
+    }
+  }
+
   const tmpRoot = mkdtempSync(join(tmpdir(), "unfurl-external-consumer-"));
   try {
     const tmpNodeModules = join(tmpRoot, "node_modules");
