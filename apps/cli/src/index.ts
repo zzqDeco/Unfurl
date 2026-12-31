@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -6,11 +6,10 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   asFqn,
   type ArchModel,
@@ -20,45 +19,46 @@ import {
 import { loadArchModelFromWorkspace } from "@unfurl/c4-loader";
 import {
   detectSourceKind,
+  extractFromGoWorkspace,
   extractFromInfraManifests,
+  extractFromPythonWorkspace,
+  extractFromRustWorkspace,
   extractFromTsWorkspace,
   type ExtractorSourceKind,
 } from "@unfurl/extractors";
 import { computeArchDiff } from "@unfurl/projection";
 import type { CanvasThemeMode } from "@unfurl/renderer/core";
-import chokidar from "chokidar";
 import {
   buildSingleFileHtml,
   buildStaticSiteDir,
   renderModelToSvg,
 } from "./static-builder.ts";
-
-const MIME_TYPES: Readonly<Record<string, string>> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".ico": "image/x-icon",
-};
+import { startStudioServer } from "./studio-server.ts";
 
 function printHelp(): void {
   console.log(
     "Usage:\n" +
-      "  unfurl [workspace] [--from auto|c4|ts|infra|json] [--port 4321] [--check]\n" +
-      "  unfurl export <target> --out <file.svg> [--from auto|c4|ts|infra|json] [--theme dark|light] [--direction RIGHT|DOWN] [--expand a,b] [--root id]\n" +
-      "  unfurl build <target> --out <dir-or-html> [--from auto|c4|ts|infra|json] [--single-file] [--title <title>]\n" +
-      "  unfurl diff <base> <head> [--from auto|c4|ts|infra|json] [--port 4321] [--export <file.svg>] [--single-file --out <file.html>] [--only-changes]\n" +
-      "  unfurl diff --git <baseRef> [headRef] [subDir] [--from auto|c4|ts|infra|json] [--port 4321] [--export <file.svg>] [--single-file --out <file.html>]\n" +
-      "  unfurl dump-json <target> [--from auto|c4|ts|infra|json]\n",
+      "  unfurl [workspace] [--from auto|c4|ts|go|rust|py|infra|json] [--port 4321] [--check]\n" +
+      "  unfurl export <target> --out <file.svg> [--from auto|c4|ts|go|rust|py|infra|json] [--theme dark|light] [--direction RIGHT|DOWN] [--expand a,b] [--root id]\n" +
+      "  unfurl build <target> --out <dir-or-html> [--from auto|c4|ts|go|rust|py|infra|json] [--single-file] [--title <title>]\n" +
+      "  unfurl diff <base> <head> [--from auto|c4|ts|go|rust|py|infra|json] [--port 4321] [--export <file.svg>] [--single-file --out <file.html>] [--only-changes]\n" +
+      "  unfurl diff --git <baseRef> [headRef] [subDir] [--from auto|c4|ts|go|rust|py|infra|json] [--port 4321] [--export <file.svg>] [--single-file --out <file.html>]\n" +
+      "  unfurl dump-json <target> [--from auto|c4|ts|go|rust|py|infra|json]\n",
   );
 }
 
 type SourceFromArg = "auto" | ExtractorSourceKind;
 
 function parseFromFlag(raw: string): SourceFromArg {
-  if (raw === "c4" || raw === "ts" || raw === "infra" || raw === "json") {
+  if (
+    raw === "c4" ||
+    raw === "ts" ||
+    raw === "go" ||
+    raw === "rust" ||
+    raw === "py" ||
+    raw === "infra" ||
+    raw === "json"
+  ) {
     return raw;
   }
   return "auto";
@@ -80,6 +80,15 @@ async function loadTargetModel(
   if (kind === "ts") {
     return extractFromTsWorkspace(abs);
   }
+  if (kind === "go") {
+    return extractFromGoWorkspace(abs);
+  }
+  if (kind === "rust") {
+    return extractFromRustWorkspace(abs);
+  }
+  if (kind === "py") {
+    return extractFromPythonWorkspace(abs);
+  }
   if (kind === "infra") {
     return extractFromInfraManifests(abs);
   }
@@ -99,129 +108,6 @@ function extractGitRefToTempDir(ref: string, subDir?: string): string {
     input: tarBuf,
   });
   return subDir && subDir !== "." ? join(tmpDir, subDir) : tmpDir;
-}
-
-function startStudioServer(options: {
-  readonly port: number;
-  readonly targetDir: string;
-  readonly getPayload: () => {
-    readonly model: ArchModel;
-    readonly baseModel?: ArchModel | null;
-    readonly warning: string | null;
-  };
-  readonly watchTarget?: string;
-  readonly onReload?: () => Promise<void>;
-}): void {
-  const webDistDir = resolve(import.meta.dir, "../../web/dist");
-  if (!existsSync(join(webDistDir, "index.html"))) {
-    console.error(
-      `Built web studio not found at '${webDistDir}'. Run 'bun run build' first.`,
-    );
-    process.exit(1);
-  }
-
-  const sockets = new Set<Bun.ServerWebSocket<unknown>>();
-
-  const server = Bun.serve({
-    port: options.port,
-    hostname: "127.0.0.1",
-    fetch(req, srv) {
-      const url = new URL(req.url);
-      if (url.pathname === "/api/ws") {
-        if (srv.upgrade(req)) return;
-        return new Response("WebSocket upgrade failed", { status: 400 });
-      }
-      if (url.pathname === "/api/model") {
-        const p = options.getPayload();
-        return new Response(
-          JSON.stringify({
-            model: p.model,
-            baseModel: p.baseModel ?? null,
-            warning: p.warning,
-            workspaceDir: options.targetDir,
-          }),
-          {
-            headers: { "Content-Type": "application/json; charset=utf-8" },
-          },
-        );
-      }
-
-      const relPath =
-        url.pathname === "/" ? "index.html" : url.pathname.replace(/^\/+/, "");
-      const candidate = resolve(webDistDir, relPath);
-      const safePath =
-        candidate === webDistDir || candidate.startsWith(`${webDistDir}${sep}`)
-          ? candidate
-          : join(webDistDir, "index.html");
-      const finalFile = existsSync(safePath)
-        ? safePath
-        : join(webDistDir, "index.html");
-
-      const mime =
-        MIME_TYPES[extname(finalFile)] ?? "application/octet-stream";
-      return new Response(Bun.file(finalFile), {
-        headers: { "Content-Type": mime },
-      });
-    },
-    websocket: {
-      open(ws) {
-        sockets.add(ws);
-      },
-      close(ws) {
-        sockets.delete(ws);
-      },
-      message() {
-        // Read-only push channel
-      },
-    },
-  });
-
-  if (options.watchTarget && options.onReload) {
-    const watchDir = statSync(options.watchTarget).isFile()
-      ? dirname(options.watchTarget)
-      : options.watchTarget;
-    const watcher = chokidar.watch(watchDir, {
-      ignoreInitial: true,
-      ignored: /(^|[/\\])\../,
-    });
-
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleReload = (filePath: string) => {
-      if (
-        !filePath.endsWith(".c4") &&
-        !filePath.endsWith(".likec4") &&
-        !filePath.endsWith(".json") &&
-        !filePath.endsWith(".ts") &&
-        !filePath.endsWith(".tsx") &&
-        !filePath.endsWith(".yml") &&
-        !filePath.endsWith(".yaml")
-      ) {
-        return;
-      }
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(async () => {
-        await options.onReload!();
-        const p = options.getPayload();
-        const payload = JSON.stringify({
-          type: "model:update",
-          model: p.model,
-          baseModel: p.baseModel ?? null,
-          warning: p.warning,
-        });
-        for (const ws of sockets) {
-          ws.send(payload);
-        }
-      }, 150);
-    };
-
-    watcher.on("change", scheduleReload);
-    watcher.on("add", scheduleReload);
-    watcher.on("unlink", scheduleReload);
-  }
-
-  console.log(
-    `Unfurl studio listening at http://127.0.0.1:${server.port} (${options.targetDir})`,
-  );
 }
 
 async function handleExport(argv: readonly string[]): Promise<void> {
@@ -530,7 +416,8 @@ async function handleServeOrCheck(argv: readonly string[]): Promise<void> {
     } else if (arg === "--from" && argv[i + 1]) {
       from = parseFromFlag(argv[++i]!);
     } else if (arg === "--port" && argv[i + 1]) {
-      port = Number.parseInt(argv[++i]!, 10) || 4321;
+      const parsedPort = Number.parseInt(argv[++i]!, 10);
+      port = Number.isNaN(parsedPort) ? 4321 : parsedPort;
     } else if (!arg.startsWith("-")) {
       targetDir = arg;
     }

@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -525,6 +527,136 @@ const model = await loadArchModelFromWorkspace("./architecture");
   return packTarball(pkgDir, OUT_ROOT);
 }
 
+async function buildCliPackage(version: string): Promise<string> {
+  const pkgDir = join(OUT_ROOT, "unfurl-cli");
+  const distDir = join(pkgDir, "dist");
+  const webDistSrc = join(REPO_ROOT, "apps/web/dist");
+  if (!existsSync(join(webDistSrc, "index.html"))) {
+    throw new Error(
+      `Built web studio not found at '${webDistSrc}'. Run 'bun run build' before 'bun run build:packages'.`,
+    );
+  }
+  mkdirSync(distDir, { recursive: true });
+
+  const buildResult = await Bun.build({
+    entrypoints: [join(REPO_ROOT, "apps/cli/src/index.ts")],
+    outdir: distDir,
+    root: join(REPO_ROOT, "apps/cli/src"),
+    target: "node",
+    format: "esm",
+    sourcemap: "linked",
+    external: [
+      "likec4",
+      "likec4/*",
+      "elkjs",
+      "elkjs/*",
+      "rbush",
+      "chokidar",
+      "node:*",
+    ],
+  });
+
+  if (!buildResult.success) {
+    const msgs = buildResult.logs.map((l) => l.message).join("\n");
+    throw new Error(`Failed to bundle @zzqdeco/unfurl-cli:\n${msgs}`);
+  }
+
+  const entryPath = join(distDir, "index.js");
+  let jsOut = readFileSync(entryPath, "utf8");
+  if (!jsOut.startsWith("#!/usr/bin/env node")) {
+    jsOut = `#!/usr/bin/env node\n${jsOut.replace(/^#![^\n]*\n/, "")}`;
+    writeFileSync(entryPath, jsOut, "utf8");
+  }
+  chmodSync(entryPath, 0o755);
+
+  // Validate only CLI server JS (before copying minified frontend assets into dist/web)
+  assertCleanDistribution(distDir);
+
+  // Embed pre-built Web Studio + standalone runtime so `unfurl` works out of the box under pure Node.js
+  cpSync(webDistSrc, join(distDir, "web"), { recursive: true });
+
+  const cliPkg = JSON.parse(
+    readFileSync(join(REPO_ROOT, "apps/cli/package.json"), "utf8"),
+  ) as { dependencies: Record<string, string> };
+  const loaderPkg = JSON.parse(
+    readFileSync(join(PACKAGES_ROOT, "c4-loader/package.json"), "utf8"),
+  ) as { dependencies: Record<string, string> };
+  const layoutPkg = JSON.parse(
+    readFileSync(join(PACKAGES_ROOT, "layout/package.json"), "utf8"),
+  ) as { dependencies: Record<string, string> };
+  const rendererPkg = JSON.parse(
+    readFileSync(join(PACKAGES_ROOT, "renderer/package.json"), "utf8"),
+  ) as { dependencies: Record<string, string> };
+
+  const manifest = {
+    name: "@zzqdeco/unfurl-cli",
+    version,
+    description:
+      "Node.js & Bun native CLI for Unfurl: live architecture studio, Go/Rust/Python/TS/Infra/LikeC4 extractors, SVG/HTML export, and visual Git diff.",
+    license: "Apache-2.0",
+    type: "module",
+    engines: {
+      node: ">=20",
+    },
+    bin: {
+      unfurl: "./dist/index.js",
+    },
+    files: ["dist", "README.md", "LICENSE"],
+    repository: {
+      type: "git",
+      url: "git+https://github.com/zzqDeco/Unfurl.git",
+    },
+    homepage: "https://github.com/zzqDeco/Unfurl",
+    publishConfig: {
+      access: "public",
+    },
+    dependencies: {
+      chokidar: cliPkg.dependencies["chokidar"] ?? "^4.0.3",
+      elkjs: layoutPkg.dependencies["elkjs"] ?? "^0.12.2",
+      likec4: loaderPkg.dependencies["likec4"] ?? "^1.62.0",
+      rbush: rendererPkg.dependencies["rbush"] ?? "^4.0.1",
+    },
+  };
+
+  writeFileSync(
+    join(pkgDir, "package.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8",
+  );
+  copyFileSync(join(REPO_ROOT, "LICENSE"), join(pkgDir, "LICENSE"));
+  writeFileSync(
+    join(pkgDir, "README.md"),
+    `# @zzqdeco/unfurl-cli
+
+Node.js (>=20) & Bun native CLI for the Unfurl in-place expanding architecture canvas.
+
+## Install
+
+\`\`\`bash
+npm install -g https://github.com/zzqDeco/Unfurl/releases/download/v${version}/zzqdeco-unfurl-cli-${version}.tgz
+\`\`\`
+
+## Usage
+
+\`\`\`bash
+# Live studio against .c4, TypeScript, Go, Rust, Python, or Docker Compose / K8s
+unfurl ./my-project --port 4321
+unfurl ./my-go-service --from go --port 4321
+
+# Export crisp headless Vector SVG or 100% offline single-file HTML
+unfurl export ./my-project --out arch.svg --theme light
+unfurl build ./my-project --single-file --out arch.html
+
+# Visual Architecture Diff across Git commits
+unfurl diff --git main HEAD --export diff.svg --only-changes
+\`\`\`
+`,
+    "utf8",
+  );
+
+  return packTarball(pkgDir, OUT_ROOT);
+}
+
 async function main(): Promise<void> {
   const { version } = verifyWorkspaceVersions(REPO_ROOT);
   rmSync(OUT_ROOT, { recursive: true, force: true });
@@ -534,11 +666,16 @@ async function main(): Promise<void> {
   try {
     const sdkTgz = await buildSdkPackage(version, tempDir);
     const loaderTgz = await buildLoaderPackage(version, tempDir);
+    const cliTgz = await buildCliPackage(version);
     console.log(
       JSON.stringify({
         ok: true,
         version,
-        tarballs: [relative(REPO_ROOT, sdkTgz), relative(REPO_ROOT, loaderTgz)],
+        tarballs: [
+          relative(REPO_ROOT, sdkTgz),
+          relative(REPO_ROOT, loaderTgz),
+          relative(REPO_ROOT, cliTgz),
+        ],
       }),
     );
   } finally {

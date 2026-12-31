@@ -71,6 +71,7 @@ export interface UnfurlSessionSnapshot {
   readonly selectedEdgeId: string | null;
   readonly selectedEdgeAnchor: Point | null;
   readonly theme: CanvasThemeMode;
+  readonly minimapVisible: boolean;
   readonly loading: boolean;
   readonly layoutInFlight: boolean;
   readonly error: string | null;
@@ -83,6 +84,8 @@ export interface UnfurlSessionOptions {
   readonly model?: ArchModel;
   readonly initialState?: Partial<UnfurlState>;
   readonly theme?: CanvasThemeMode;
+  /** Toggle bottom-left Canvas 2D minimap radar (defaults to `true`). */
+  readonly minimap?: boolean;
   /**
    * Controls keyboard event binding scope (`"element"` | `"window"` | `"none"`).
    * - `mountUnfurl(canvas)` defaults to `"element"` so embedded diagrams never hijack host pages.
@@ -191,6 +194,7 @@ export class UnfurlSession {
   private selectedEdgeAnchor: Point | null = null;
   private edgeCycleAnchorNodeId: Fqn | null = null;
   private theme: CanvasThemeMode;
+  private minimapVisible: boolean;
   private loading = true;
   private error: string | null = null;
   private warning: string | null = null;
@@ -207,6 +211,7 @@ export class UnfurlSession {
       options.shortcuts ?? this.keyboardScope !== "none";
     this.syncUrlHash = options.syncUrlHash ?? false;
     this.theme = options.theme ?? "dark";
+    this.minimapVisible = options.minimap ?? true;
     this.isShortcutBlocked = options.isShortcutBlocked;
     this.onShortcutAction = options.onShortcutAction;
     this.onJumpToSource = options.onJumpToSource;
@@ -234,6 +239,7 @@ export class UnfurlSession {
       selectedEdgeId: this.selectedEdgeId,
       selectedEdgeAnchor: this.selectedEdgeAnchor,
       theme: this.theme,
+      minimapVisible: this.minimapVisible,
       loading: this.loading,
       layoutInFlight: this.layoutInFlight,
       error: this.error,
@@ -279,6 +285,21 @@ export class UnfurlSession {
     return this.controller?.getEdgeScreenMidpoint(edgeId) ?? null;
   }
 
+  getMinimapScreenRect(): Rect | null {
+    return this.controller?.getMinimapScreenRect() ?? null;
+  }
+
+  setMinimapVisible(visible: boolean): void {
+    if (this.minimapVisible === visible) return;
+    this.minimapVisible = visible;
+    this.controller?.setMinimapVisible(visible);
+    this.emit();
+  }
+
+  toggleMinimap(): void {
+    this.setMinimapVisible(!this.minimapVisible);
+  }
+
   async waitForIdle(): Promise<void> {
     if (!this.layoutInFlight) return;
     await new Promise<void>((resolve) => {
@@ -298,7 +319,7 @@ export class UnfurlSession {
         onUnfurlSubtree: (id) => void this.unfurlSubtree(id),
         onEnterScope: (id) => void this.enterScope(id),
       },
-      { keyboardScope: this.keyboardScope },
+      { keyboardScope: this.keyboardScope, minimap: this.minimapVisible },
     );
     this.ownsController = true;
     this.attachController(controller);
@@ -328,6 +349,7 @@ export class UnfurlSession {
     this.controller = controller;
     if (controller) {
       controller.setTheme(this.theme);
+      controller.setMinimapVisible(this.minimapVisible);
       controller.setSelection(this.selectedNodeId, this.selectedEdgeId);
       if (this.scene && this.frontier && this.model) {
         const fitCam = computeFitCamera(
@@ -404,6 +426,7 @@ export class UnfurlSession {
         toggleSpotlight: (id) => this.toggleSpotlight(id),
         setDirection: (dir) => this.setDirection(dir),
         setTheme: (mode) => this.setTheme(mode),
+        toggleMinimap: () => this.toggleMinimap(),
       },
       {
         isShortcutBlocked: this.isShortcutBlocked,

@@ -14,7 +14,7 @@
     "test": "bun test packages/ apps/vscode/test/ tests/arch.test.ts tests/design-tokens.test.ts tests/engine-perf.test.ts tests/corpus-and-scale.test.ts tests/cli.test.ts",
     "test:arch": "bun test tests/arch.test.ts",
     "test:e2e": "playwright test",
-    "build": "bun run --cwd apps/web build",
+    "build": "bun run --cwd apps/web build && bun run scripts/build-standalone-runtime.ts",
     "build:demo": "bun run scripts/build-demo-site.ts",
     "build:packages": "bun run scripts/build-packages.ts",
     "build:vscode": "bun run scripts/build-vscode.ts",

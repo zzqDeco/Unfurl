@@ -208,8 +208,10 @@ test.describe("Unfurl In-Place Expanding Canvas", () => {
               spotlightId: string | null;
               rootScope: string | null;
               inspectorVisible: boolean;
+              minimapVisible: boolean;
             };
             getCamera: () => { panX: number; panY: number; zoom: number } | null;
+            getMinimapRect: () => { x: number; y: number; width: number; height: number } | null;
             getNodeWorldRect: (
               id: string,
             ) => { x: number; y: number; width: number; height: number } | null;
@@ -219,6 +221,7 @@ test.describe("Unfurl In-Place Expanding Canvas", () => {
         return {
           ...snap,
           camera: api.getCamera(),
+          minimapRect: api.getMinimapRect(),
           selectedRect: snap.selectedNodeId
             ? api.getNodeWorldRect(snap.selectedNodeId)
             : null,
@@ -367,6 +370,35 @@ test.describe("Unfurl In-Place Expanding Canvas", () => {
     expect((await getState()).inspectorVisible).toBe(false);
     await page.keyboard.press("i");
     expect((await getState()).inspectorVisible).toBe(true);
+
+    // Minimap radar: visible by default, clickable to pan camera, toggleable via M and TopBar button
+    const mmBefore = await getState();
+    expect(mmBefore.minimapVisible).toBe(true);
+    expect(mmBefore.minimapRect).not.toBeNull();
+    const canvasBox = await page.getByTestId("unfurl-canvas").boundingBox();
+    expect(canvasBox).not.toBeNull();
+    await page.mouse.click(
+      canvasBox!.x + mmBefore.minimapRect!.x + mmBefore.minimapRect!.width * 0.85,
+      canvasBox!.y + mmBefore.minimapRect!.y + mmBefore.minimapRect!.height * 0.2,
+    );
+    await page.waitForTimeout(80);
+    const mmAfterClick = await getState();
+    expect(
+      Math.hypot(
+        mmAfterClick.camera!.panX - mmBefore.camera!.panX,
+        mmAfterClick.camera!.panY - mmBefore.camera!.panY,
+      ),
+    ).toBeGreaterThan(20);
+
+    await page.keyboard.press("m");
+    const mmHidden = await getState();
+    expect(mmHidden.minimapVisible).toBe(false);
+    expect(mmHidden.minimapRect).toBeNull();
+
+    await page.getByTestId("minimap-toggle").click();
+    const mmRestored = await getState();
+    expect(mmRestored.minimapVisible).toBe(true);
+    expect(mmRestored.minimapRect).not.toBeNull();
 
     await page.keyboard.press("Shift+C");
     await waitForCanvasReady(page);

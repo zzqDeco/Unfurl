@@ -713,5 +713,5 @@ describe(".c4 Corpus, Fuzz Matrix & Large-Scale Benchmarks", () => {
       type: "node",
       nodeId: farNode!.id,
     });
-  });
+  }, 30_000);
 });

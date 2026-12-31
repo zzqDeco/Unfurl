@@ -18,6 +18,10 @@ import {
   RESTING_MAX_TEXT_PX,
 } from "../core/edge-label-layout.ts";
 import {
+  computeMinimapLayout,
+  projectWorldRectToMinimap,
+} from "../core/minimap.ts";
+import {
   getCanvasPalette,
   type CanvasPalette,
   type CanvasThemeMode,
@@ -251,6 +255,7 @@ const MAX_GRID_PATTERN_ENTRIES = 64;
 
 export class Canvas2DPainter {
   private themeMode: CanvasThemeMode = "dark";
+  private minimapVisible = true;
   private readonly truncateCache = new Map<string, string>();
   private readonly wrapCache = new Map<string, readonly string[]>();
   private readonly edgeLabelCache = new Map<
@@ -261,6 +266,14 @@ export class Canvas2DPainter {
 
   setTheme(mode: CanvasThemeMode): void {
     this.themeMode = mode;
+  }
+
+  setMinimapVisible(visible: boolean): void {
+    this.minimapVisible = visible;
+  }
+
+  isMinimapVisible(): boolean {
+    return this.minimapVisible;
   }
 
   private cachedTruncate(
@@ -377,6 +390,97 @@ export class Canvas2DPainter {
         this.drawEdgeLabel(ctx, palette, edge, lod, camera.zoom);
       }
     }
+
+    // 8. Zero-React screen-space Canvas 2D Minimap radar
+    if (this.minimapVisible) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.drawMinimap(ctx, palette, displayList);
+    }
+
+    ctx.restore();
+  }
+
+  private drawMinimap(
+    ctx: CanvasRenderingContext2D,
+    palette: CanvasPalette,
+    displayList: DisplayList,
+  ): void {
+    const nodes = displayList.minimapNodes;
+    if (!nodes || nodes.length === 0) return;
+    const layout = computeMinimapLayout(
+      displayList.worldBounds,
+      displayList.camera,
+      displayList.viewportWidth,
+      displayList.viewportHeight,
+    );
+    if (!layout) return;
+
+    const p = layout.panelRect;
+    ctx.save();
+
+    // Recessed architectural glass panel
+    roundRectPath(ctx, p.x, p.y, p.width, p.height, UNFURL_RADII.lg);
+    ctx.fillStyle = palette.hudGlass;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.hudBorder;
+    ctx.stroke();
+
+    // Clip silhouettes and viewport lens cleanly inside the radar frame
+    if (typeof ctx.clip === "function") {
+      roundRectPath(
+        ctx,
+        p.x + 1,
+        p.y + 1,
+        p.width - 2,
+        p.height - 2,
+        UNFURL_RADII.md,
+      );
+      ctx.clip();
+    }
+
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i]!;
+      const r = projectWorldRectToMinimap(layout, node.rect);
+      const tone = resolveTone(palette, node.color);
+      const sem = resolveSemanticStroke(
+        palette,
+        tone.accent,
+        1,
+        node.traceRole,
+        node.diffStatus,
+      );
+
+      if (node.mode === "container") {
+        ctx.globalAlpha = node.isSpotlighted ? 0.85 : 0.2;
+        ctx.fillStyle = tone.containerFill;
+        ctx.fillRect(r.x, r.y, r.width, r.height);
+        ctx.lineWidth = 0.85;
+        ctx.strokeStyle = node.isSelected
+          ? palette.selectionRing
+          : sem.active
+            ? sem.color
+            : palette.hudBorderStrong;
+        ctx.strokeRect(r.x, r.y, r.width, r.height);
+      } else {
+        ctx.globalAlpha = node.isSpotlighted ? 0.85 : 0.2;
+        ctx.fillStyle = node.isSelected
+          ? palette.selectionRing
+          : sem.active
+            ? sem.color
+            : tone.accent;
+        ctx.fillRect(r.x, r.y, r.width, r.height);
+      }
+    }
+
+    // Active camera frustum lens
+    const vp = layout.clampedViewportRect;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = palette.hudHover;
+    ctx.fillRect(vp.x, vp.y, vp.width, vp.height);
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = palette.selectionRing;
+    ctx.strokeRect(vp.x, vp.y, vp.width, vp.height);
 
     ctx.restore();
   }

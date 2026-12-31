@@ -8,6 +8,12 @@ import type {
   TransitionLineage,
 } from "@unfurl/contracts";
 import { SceneAnimator, type InteractionOverlayState } from "../core/animator.ts";
+import {
+  computeMinimapLayout,
+  isPointInMinimap,
+  minimapPointToCamera,
+  type MinimapLayout,
+} from "../core/minimap.ts";
 import type { SpatialDirection } from "../core/spatial-nav.ts";
 import { Canvas2DPainter } from "./painter.ts";
 import type { CanvasThemeMode } from "./theme.ts";
@@ -22,6 +28,8 @@ export interface CanvasControllerOptions {
    * - `"none"`: disables built-in canvas keyboard listeners.
    */
   readonly keyboardScope?: KeyboardScope;
+  /** Toggle bottom-left Canvas 2D minimap radar (defaults to `true`, auto-hides on compact viewports). */
+  readonly minimap?: boolean;
 }
 
 export interface CanvasControllerCallbacks {
@@ -121,6 +129,9 @@ export class UnfurlCanvasController {
   private selectedEdgeId: string | null = null;
 
   private isPanning = false;
+  private isScrubbingMinimap = false;
+  private hoveringMinimap = false;
+  private minimapVisible = true;
   private panOverride = false;
   private dragMoved = false;
   private lastPointerX = 0;
@@ -145,9 +156,46 @@ export class UnfurlCanvasController {
     this.ctx = context;
     this.callbacks = callbacks;
     this.keyboardScope = options.keyboardScope ?? "window";
+    this.minimapVisible = options.minimap ?? true;
+    this.painter.setMinimapVisible(this.minimapVisible);
 
     this.handleResize();
     this.bindEvents();
+  }
+
+  setMinimapVisible(visible: boolean): void {
+    if (this.minimapVisible === visible) return;
+    this.minimapVisible = visible;
+    this.painter.setMinimapVisible(visible);
+    if (!visible) {
+      this.isScrubbingMinimap = false;
+      this.hoveringMinimap = false;
+      this.updateCursor();
+    }
+    this.wake();
+  }
+
+  isMinimapVisible(): boolean {
+    return this.minimapVisible;
+  }
+
+  toggleMinimap(): boolean {
+    this.setMinimapVisible(!this.minimapVisible);
+    return this.minimapVisible;
+  }
+
+  private getCurrentMinimapLayout(): MinimapLayout | null {
+    if (!this.minimapVisible) return null;
+    return computeMinimapLayout(
+      this.animator.getWorldBounds(),
+      this.animator.getCamera(),
+      this.viewportWidth,
+      this.viewportHeight,
+    );
+  }
+
+  getMinimapScreenRect(): Rect | null {
+    return this.getCurrentMinimapLayout()?.panelRect ?? null;
   }
 
   getKeyboardScope(): KeyboardScope {
@@ -312,8 +360,10 @@ export class UnfurlCanvasController {
   }
 
   private updateCursor(): void {
-    if (this.isPanning && (this.dragMoved || this.panOverride)) {
+    if (this.isScrubbingMinimap || (this.isPanning && (this.dragMoved || this.panOverride))) {
       this.canvas.style.cursor = "grabbing";
+    } else if (this.hoveringMinimap) {
+      this.canvas.style.cursor = "pointer";
     } else if (this.spaceHeld) {
       this.canvas.style.cursor = "grab";
     } else {
@@ -450,6 +500,8 @@ export class UnfurlCanvasController {
     this.shiftHeld = false;
     this.heldPanDirs.clear();
     this.isPanning = false;
+    this.isScrubbingMinimap = false;
+    this.hoveringMinimap = false;
     this.panOverride = false;
     this.updateCursor();
   };
@@ -463,6 +515,32 @@ export class UnfurlCanvasController {
     if (this.keyboardScope === "element") {
       this.canvas.focus({ preventScroll: true });
     }
+
+    // Intercept bottom-left Canvas Minimap click/scrub before world pan/pick
+    if (e.button === 0 && !this.spaceHeld) {
+      const sx = e.clientX - this.canvasLeft;
+      const sy = e.clientY - this.canvasTop;
+      const mm = this.getCurrentMinimapLayout();
+      if (isPointInMinimap(mm, sx, sy)) {
+        this.isScrubbingMinimap = true;
+        this.hoveringMinimap = true;
+        this.canvas.setPointerCapture(e.pointerId);
+        this.animator.setCameraImmediate(
+          minimapPointToCamera(
+            mm!,
+            sx,
+            sy,
+            this.animator.getCamera(),
+            this.viewportWidth,
+            this.viewportHeight,
+          ),
+        );
+        this.updateCursor();
+        this.wake();
+        return;
+      }
+    }
+
     this.isPanning = true;
     this.panOverride = this.spaceHeld || e.button === 1;
     this.dragMoved = this.panOverride;
@@ -473,6 +551,26 @@ export class UnfurlCanvasController {
   };
 
   private readonly onPointerMove = (e: PointerEvent): void => {
+    if (this.isScrubbingMinimap) {
+      const sx = e.clientX - this.canvasLeft;
+      const sy = e.clientY - this.canvasTop;
+      const mm = this.getCurrentMinimapLayout();
+      if (mm) {
+        this.animator.setCameraImmediate(
+          minimapPointToCamera(
+            mm,
+            sx,
+            sy,
+            this.animator.getCamera(),
+            this.viewportWidth,
+            this.viewportHeight,
+          ),
+        );
+        this.wake();
+      }
+      return;
+    }
+
     if (this.isPanning) {
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
@@ -498,6 +596,28 @@ export class UnfurlCanvasController {
       return;
     }
 
+    const overMinimap = isPointInMinimap(
+      this.getCurrentMinimapLayout(),
+      e.clientX - this.canvasLeft,
+      e.clientY - this.canvasTop,
+    );
+    if (overMinimap) {
+      if (!this.hoveringMinimap || this.hoveredTarget !== null) {
+        this.hoveringMinimap = true;
+        if (this.hoveredTarget !== null) {
+          this.hoveredTarget = null;
+          this.callbacks.onHoverChange?.(null);
+          this.wake();
+        }
+        this.updateCursor();
+      }
+      return;
+    }
+    if (this.hoveringMinimap) {
+      this.hoveringMinimap = false;
+      this.updateCursor();
+    }
+
     const hit = this.pickAtClient(e.clientX, e.clientY, false);
     if (!areHitTargetsEqual(this.hoveredTarget, hit)) {
       this.hoveredTarget = hit;
@@ -508,6 +628,14 @@ export class UnfurlCanvasController {
   };
 
   private readonly onPointerUp = (e: PointerEvent): void => {
+    if (this.isScrubbingMinimap) {
+      this.isScrubbingMinimap = false;
+      if (this.canvas.hasPointerCapture(e.pointerId)) {
+        this.canvas.releasePointerCapture(e.pointerId);
+      }
+      this.updateCursor();
+      return;
+    }
     if (!this.isPanning) return;
     const wasPanOverride = this.panOverride;
     this.isPanning = false;

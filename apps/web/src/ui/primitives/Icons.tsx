@@ -174,3 +174,13 @@ export function CodeJumpIcon({ size = 13 }: IconProps) {
     </svg>
   );
 }
+
+export function MinimapIcon({ size = 14 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="2.75" width="12" height="10.5" rx="1.8" />
+      <rect x="4.25" y="5" width="4.5" height="3.5" rx="0.8" />
+      <path d="M10.5 9.75H12" />
+    </svg>
+  );
+}

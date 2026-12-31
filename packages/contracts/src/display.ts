@@ -1,6 +1,12 @@
 import type { Point, Rect } from "./layout.ts";
 import type { Fqn } from "./model.ts";
-import type { FrontierNode, FrontierNodeMode, ProjectedEdge } from "./projection.ts";
+import type {
+  DiffStatus,
+  FrontierNode,
+  FrontierNodeMode,
+  ProjectedEdge,
+  TraceRole,
+} from "./projection.ts";
 
 export type LodTier = 0 | 1 | 2;
 
@@ -54,6 +60,17 @@ export interface DisplayEdgeItem {
   readonly edge: ProjectedEdge;
 }
 
+export interface DisplayMinimapNode {
+  readonly id: Fqn;
+  readonly mode: FrontierNodeMode;
+  readonly rect: Rect;
+  readonly color: string;
+  readonly isSelected: boolean;
+  readonly isSpotlighted: boolean;
+  readonly traceRole?: TraceRole;
+  readonly diffStatus?: DiffStatus;
+}
+
 export interface DisplayList {
   readonly camera: CameraState;
   readonly lod: LodTier;
@@ -61,6 +78,8 @@ export interface DisplayList {
   readonly viewportHeight: number;
   readonly nodes: readonly DisplayNodeItem[];
   readonly edges: readonly DisplayEdgeItem[];
+  readonly worldBounds?: Rect;
+  readonly minimapNodes?: readonly DisplayMinimapNode[];
 }
 
 export type HitTarget =

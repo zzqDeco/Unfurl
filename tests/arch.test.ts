@@ -242,19 +242,25 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
     }
   });
 
-  test("apps/cli/src never imports react or @unfurl/web", () => {
+  test("apps/cli/src never imports react or @unfurl/web and stays Node+Bun portable (no Bun global)", () => {
     const dir = join(REPO_ROOT, "apps/cli/src");
     const files = collectSourceFiles(dir);
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
       for (const spec of extractImportSpecifiers(file)) {
         const forbidden =
-          spec.startsWith("react") || spec.startsWith("@unfurl/web");
+          spec.startsWith("react") ||
+          spec.startsWith("@unfurl/web") ||
+          spec.startsWith("bun:");
         expect(
           forbidden,
           `${relative(REPO_ROOT, file)} imported forbidden module '${spec}'`,
         ).toBe(false);
       }
+      expect(
+        extractIdentifiers(file).has("Bun"),
+        `${relative(REPO_ROOT, file)} referenced Bun-only global 'Bun'`,
+      ).toBe(false);
     }
   });
 
