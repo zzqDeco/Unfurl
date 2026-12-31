@@ -1,23 +1,22 @@
 import type {
-  DiffRollupCounts,
-  DiffStatus,
   ElementShape,
   LayoutEdge,
   LayoutNode,
   LayoutScene,
   Point,
-  TraceRole,
 } from "@unfurl/contracts";
+import {
+  formatDiffSummaryBadge,
+  getCanvasPalette,
+  resolveSemanticStroke,
+  UNFURL_FONTS,
+  type CanvasThemeMode,
+} from "./design-tokens.ts";
 import { layoutEdgeLabels } from "./edge-label-layout.ts";
 import {
   computeEdgeLabelAnchor,
   normalizeOrthogonalPolyline,
 } from "./polyline.ts";
-import {
-  getCanvasPalette,
-  type CanvasPalette,
-  type CanvasThemeMode,
-} from "./theme.ts";
 
 export interface SvgExportOptions {
   readonly theme?: CanvasThemeMode;
@@ -25,9 +24,8 @@ export interface SvgExportOptions {
   readonly title?: string;
 }
 
-const SANS_FONT =
-  "-apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', 'Segoe UI', sans-serif";
-const MONO_FONT = "'JetBrains Mono', ui-monospace, Menlo, monospace";
+const SANS_FONT = UNFURL_FONTS.svgSans;
+const MONO_FONT = UNFURL_FONTS.svgMono;
 
 function escapeXml(raw: string): string {
   return raw
@@ -107,61 +105,6 @@ function wrapByWidth(
     rem = rem.slice(cut).trimStart();
   }
   return lines;
-}
-
-function resolveSemanticStroke(
-  palette: CanvasPalette,
-  fallback: string,
-  traceRole?: TraceRole,
-  diffStatus?: DiffStatus,
-): { readonly color: string; readonly width: number; readonly dashed: boolean } {
-  if (diffStatus === "added") {
-    return { color: palette.diffAdded, width: 1.75, dashed: false };
-  }
-  if (diffStatus === "removed") {
-    return { color: palette.diffRemoved, width: 1.6, dashed: true };
-  }
-  if (diffStatus === "modified") {
-    return { color: palette.diffModified, width: 1.75, dashed: false };
-  }
-  if (traceRole === "upstream") {
-    return { color: palette.traceUpstream, width: 1.85, dashed: false };
-  }
-  if (traceRole === "downstream") {
-    return { color: palette.traceDownstream, width: 1.85, dashed: false };
-  }
-  if (
-    traceRole === "origin" ||
-    traceRole === "target" ||
-    traceRole === "on-path" ||
-    traceRole === "bidirectional"
-  ) {
-    return { color: palette.tracePath, width: 1.9, dashed: false };
-  }
-  return { color: fallback, width: 1, dashed: false };
-}
-
-function formatDiffBadge(
-  status?: DiffStatus,
-  counts?: DiffRollupCounts | null,
-): { readonly text: string; readonly colorKey: "added" | "removed" | "modified" } | null {
-  if (counts && counts.added + counts.removed + counts.modified > 0) {
-    const parts: string[] = [];
-    if (counts.added > 0) parts.push(`+${counts.added}`);
-    if (counts.modified > 0) parts.push(`~${counts.modified}`);
-    if (counts.removed > 0) parts.push(`-${counts.removed}`);
-    const colorKey =
-      counts.added > 0 && counts.removed === 0 && counts.modified === 0
-        ? "added"
-        : counts.removed > 0 && counts.added === 0 && counts.modified === 0
-          ? "removed"
-          : "modified";
-    return { text: parts.join(" "), colorKey };
-  }
-  if (status === "added") return { text: "+", colorKey: "added" };
-  if (status === "removed") return { text: "−", colorKey: "removed" };
-  if (status === "modified") return { text: "~", colorKey: "modified" };
-  return null;
 }
 
 function renderShapeGlyphSvg(
@@ -313,6 +256,7 @@ export function renderSceneToSvg(
     const strokeSpec = resolveSemanticStroke(
       palette,
       tone.stroke,
+      1,
       f.traceRole,
       f.diffStatus,
     );
@@ -347,13 +291,14 @@ export function renderSceneToSvg(
     const strokeSpec = resolveSemanticStroke(
       palette,
       palette.edgeStroke,
+      1.3,
       pe.traceRole,
       pe.diffStatus,
     );
     const isDashed =
       strokeSpec.dashed || pe.line === "dashed" || pe.line === "dotted";
     const dashAttr = isDashed ? ` stroke-dasharray="5 4"` : "";
-    const lineW = strokeSpec.width > 1 ? strokeSpec.width : 1.3;
+    const lineW = strokeSpec.active ? strokeSpec.width : 1.3;
     const start = pts[0]!;
     const n = pts.length;
     const pathD = buildRoundedPolylineSvgPath(pts, 8);
@@ -379,6 +324,7 @@ export function renderSceneToSvg(
     const strokeSpec = resolveSemanticStroke(
       palette,
       tone.stroke,
+      1,
       f.traceRole,
       f.diffStatus,
     );
@@ -424,14 +370,9 @@ export function renderSceneToSvg(
       );
     }
 
-    const diffBadge = formatDiffBadge(f.diffStatus, f.diffCounts);
+    const diffBadge = formatDiffSummaryBadge(palette, f.diffStatus, f.diffCounts);
     if (diffBadge) {
-      const bColor =
-        diffBadge.colorKey === "added"
-          ? palette.diffAdded
-          : diffBadge.colorKey === "removed"
-            ? palette.diffRemoved
-            : palette.diffModified;
+      const bColor = diffBadge.color;
       const bw = Math.max(18, Math.ceil(diffBadge.text.length * 6.5 + 10));
       const bx = r.x + r.width - bw - 8;
       const by = r.y + r.height - 20;

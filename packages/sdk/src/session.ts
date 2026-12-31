@@ -31,7 +31,6 @@ import {
   projectFrontier,
 } from "@unfurl/projection";
 import {
-  findSpatialNeighbor,
   renderSceneToSvg,
   UnfurlCanvasController,
   type CanvasThemeMode,
@@ -44,18 +43,23 @@ import {
   type WorkerSource,
 } from "./layout-executor.ts";
 import {
+  handleSessionShortcutKeyDown,
+  type ShortcutHostAction,
+} from "./shortcut-controller.ts";
+import {
+  computeEdgeMidRevealRect,
+  fallbackEdgeScreenAnchor,
+  resolveNextIncidentEdge,
+  resolveParentFocusTarget,
+  resolveSequentialNodeTarget,
+  resolveSpatialFocusTarget,
+} from "./spatial-focus.ts";
+import {
   parseHashToUnfurlState,
   serializeUnfurlStateToHash,
 } from "./url-sync.ts";
 
-export type ShortcutHostAction =
-  | "search"
-  | "views"
-  | "help"
-  | "toggle-inspector"
-  | "export"
-  | "path-trace"
-  | "jump-source";
+export type { ShortcutHostAction };
 
 export interface UnfurlSessionSnapshot {
   readonly model: ArchModel | null;
@@ -283,10 +287,7 @@ export class UnfurlSession {
   }
 
   attachCanvas(canvas: HTMLCanvasElement): UnfurlCanvasController {
-    this.detachShortcutListener();
-    if (this.ownsController && this.controller) {
-      this.controller.dispose();
-    }
+    this.detachCanvas();
     const controller = new UnfurlCanvasController(
       canvas,
       {
@@ -303,6 +304,21 @@ export class UnfurlSession {
     this.attachController(controller);
     this.bindShortcutListener(canvas);
     return controller;
+  }
+
+  /**
+   * Detaches the mounted canvas controller and keyboard listeners without disposing
+   * the session's layout client or external subscribers (React StrictMode safe).
+   */
+  detachCanvas(): void {
+    this.detachShortcutListener();
+    if (this.ownsController && this.controller) {
+      this.controller.dispose();
+      this.controller = null;
+      this.ownsController = false;
+    } else {
+      this.controller = null;
+    }
   }
 
   attachController(controller: UnfurlCanvasController | null): void {
@@ -352,255 +368,48 @@ export class UnfurlSession {
   }
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    const key = e.key;
-    const lower = key.toLowerCase();
-
-    if ((e.metaKey || e.ctrlKey) && lower === "k") {
-      if (this.onShortcutAction) {
-        e.preventDefault();
-        this.onShortcutAction("search");
-      }
-      return;
-    }
-
-    if (
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLTextAreaElement ||
-      e.target instanceof HTMLSelectElement
-    ) {
-      return;
-    }
-
-    if (this.isShortcutBlocked?.(e)) {
-      return;
-    }
-
-    if ((e.metaKey || e.ctrlKey) && lower === "z") {
-      e.preventDefault();
-      if (e.shiftKey) {
-        void this.redo();
-      } else {
-        void this.undo();
-      }
-      return;
-    }
-
-    if ((e.metaKey || e.ctrlKey) && key === "Enter") {
-      if (this.selectedNodeId) {
-        e.preventDefault();
-        void this.enterScope(this.selectedNodeId);
-      }
-      return;
-    }
-
-    if (e.altKey && key === "Enter") {
-      if (this.selectedNodeId) {
-        e.preventDefault();
-        void this.unfurlSubtree(this.selectedNodeId, {
-          preserveSelection: true,
-        });
-      }
-      return;
-    }
-
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-
-    if (key === "Escape") {
-      if (this.selectedEdgeId) {
-        this.selectEdge(null, null);
-      } else if (this.selectedNodeId) {
-        this.selectNode(null);
-      } else if (this.state.trace || this.state.spotlightId) {
-        void this.clearTrace();
-      }
-      return;
-    }
-
-    if (key === "/" && this.onShortcutAction) {
-      e.preventDefault();
-      this.onShortcutAction("search");
-      return;
-    }
-    if (key === "?" && this.onShortcutAction) {
-      e.preventDefault();
-      this.onShortcutAction("help");
-      return;
-    }
-    if (
-      lower === "v" &&
-      (this.model?.presets.length ?? 0) > 0 &&
-      this.onShortcutAction
-    ) {
-      e.preventDefault();
-      this.onShortcutAction("views");
-      return;
-    }
-    if (lower === "i" && this.onShortcutAction) {
-      e.preventDefault();
-      this.onShortcutAction("toggle-inspector");
-      return;
-    }
-    if (lower === "x" && this.onShortcutAction) {
-      e.preventDefault();
-      this.onShortcutAction("export");
-      return;
-    }
-    if (lower === "p" && this.onShortcutAction) {
-      e.preventDefault();
-      this.onShortcutAction("path-trace");
-      return;
-    }
-    if (lower === "a") {
-      if (this.selectedNodeId) {
-        e.preventDefault();
-        void this.cycleBlastRadius(this.selectedNodeId);
-        return;
-      }
-      if (this.state.trace?.kind === "blast-radius") {
-        e.preventDefault();
-        void this.clearTrace();
-        return;
-      }
-    }
-    if (lower === "m" && this.diffOverlay) {
-      e.preventDefault();
-      void this.setDiffOnlyChanges(!this.state.diffOnlyChanges);
-      return;
-    }
-    if (lower === "n" && this.diffOverlay) {
-      e.preventDefault();
-      void this.jumpToChangedNode(e.shiftKey);
-      return;
-    }
-    if (lower === "g") {
-      if (this.jumpToSelectedSource()) {
-        e.preventDefault();
-        return;
-      }
-      if (this.onShortcutAction) {
-        e.preventDefault();
-        this.onShortcutAction("jump-source");
-        return;
-      }
-    }
-
-    if (key === "Tab") {
-      e.preventDefault();
-      this.cycleFocusSequential(e.shiftKey);
-      return;
-    }
-
-    if (!e.shiftKey) {
-      if (lower === "h") {
-        e.preventDefault();
-        this.moveFocusSpatial("LEFT");
-        return;
-      }
-      if (lower === "l") {
-        e.preventDefault();
-        this.moveFocusSpatial("RIGHT");
-        return;
-      }
-      if (lower === "k") {
-        e.preventDefault();
-        this.moveFocusSpatial("UP");
-        return;
-      }
-      if (lower === "j") {
-        e.preventDefault();
-        this.moveFocusSpatial("DOWN");
-        return;
-      }
-    }
-
-    if (key === "[") {
-      e.preventDefault();
-      this.climbFocusToParent();
-      return;
-    }
-    if (key === "]") {
-      e.preventDefault();
-      void this.enterFocusFirstChild();
-      return;
-    }
-
-    if (key === "Enter" || (!e.shiftKey && lower === "o")) {
-      if (this.selectedEdgeId) {
-        e.preventDefault();
-        void this.unfurlEdgeEndpoints(this.selectedEdgeId);
-        return;
-      }
-      if (this.selectedNodeId) {
-        e.preventDefault();
-        const mode = this.frontier?.nodes[this.selectedNodeId]?.mode;
-        void this.toggleUnfurl(
-          this.selectedNodeId,
-          mode === "container" ? "top-left" : "center",
-          { preserveSelection: true },
-        );
-        return;
-      }
-    }
-
-    if (lower === "e") {
-      e.preventDefault();
-      this.cycleIncidentEdges(e.shiftKey);
-      return;
-    }
-
-    if (lower === "c") {
-      e.preventDefault();
-      if (e.shiftKey) {
-        void this.collapseAll();
-      } else {
-        void this.collapseFocusedOrParent();
-      }
-      return;
-    }
-
-    if (key === "Backspace" && this.state.rootScope) {
-      e.preventDefault();
-      void this.exitScopeOneLevel();
-      return;
-    }
-
-    if (key === "=" || key === "+") {
-      e.preventDefault();
-      this.zoomKeyboard("in");
-      return;
-    }
-    if (key === "-") {
-      e.preventDefault();
-      this.zoomKeyboard("out");
-      return;
-    }
-    if (key === "0") {
-      e.preventDefault();
-      this.zoomKeyboard("reset");
-      return;
-    }
-    if (lower === "f") {
-      e.preventDefault();
-      this.fitView();
-      return;
-    }
-
-    if (lower === "s" && this.selectedNodeId) {
-      e.preventDefault();
-      void this.toggleSpotlight(this.selectedNodeId);
-      return;
-    }
-    if (lower === "d") {
-      e.preventDefault();
-      void this.setDirection(
-        this.state.direction === "RIGHT" ? "DOWN" : "RIGHT",
-      );
-      return;
-    }
-    if (lower === "t") {
-      e.preventDefault();
-      this.setTheme(this.theme === "dark" ? "light" : "dark");
-    }
+    handleSessionShortcutKeyDown(
+      e,
+      {
+        getModel: () => this.model,
+        getDiffOverlay: () => this.diffOverlay,
+        getState: () => this.state,
+        getFrontier: () => this.frontier,
+        getSelectedNodeId: () => this.selectedNodeId,
+        getSelectedEdgeId: () => this.selectedEdgeId,
+        getTheme: () => this.theme,
+        selectNode: (id) => this.selectNode(id),
+        selectEdge: (id, anchor) => this.selectEdge(id, anchor),
+        clearTrace: () => this.clearTrace(),
+        cycleBlastRadius: (id) => this.cycleBlastRadius(id),
+        setDiffOnlyChanges: (only) => this.setDiffOnlyChanges(only),
+        jumpToChangedNode: (rev) => this.jumpToChangedNode(rev),
+        jumpToSelectedSource: () => this.jumpToSelectedSource(),
+        undo: () => this.undo(),
+        redo: () => this.redo(),
+        enterScope: (id) => this.enterScope(id),
+        exitScopeOneLevel: () => this.exitScopeOneLevel(),
+        unfurlSubtree: (id, opts) => this.unfurlSubtree(id, opts),
+        toggleUnfurl: (id, kind, opts) => this.toggleUnfurl(id, kind, opts),
+        unfurlEdgeEndpoints: (id) => this.unfurlEdgeEndpoints(id),
+        cycleFocusSequential: (rev) => this.cycleFocusSequential(rev),
+        moveFocusSpatial: (dir) => this.moveFocusSpatial(dir),
+        climbFocusToParent: () => this.climbFocusToParent(),
+        enterFocusFirstChild: () => this.enterFocusFirstChild(),
+        cycleIncidentEdges: (rev) => this.cycleIncidentEdges(rev),
+        collapseFocusedOrParent: () => this.collapseFocusedOrParent(),
+        collapseAll: () => this.collapseAll(),
+        zoomKeyboard: (mode) => this.zoomKeyboard(mode),
+        fitView: () => this.fitView(),
+        toggleSpotlight: (id) => this.toggleSpotlight(id),
+        setDirection: (dir) => this.setDirection(dir),
+        setTheme: (mode) => this.setTheme(mode),
+      },
+      {
+        isShortcutBlocked: this.isShortcutBlocked,
+        onShortcutAction: this.onShortcutAction,
+      },
+    );
   };
 
   private syncHash(): void {
@@ -848,8 +657,7 @@ export class UnfurlSession {
   }
 
   moveFocusSpatial(direction: SpatialDirection): void {
-    if (!this.scene) return;
-    const nextId = findSpatialNeighbor(
+    const nextId = resolveSpatialFocusTarget(
       this.scene,
       this.selectedNodeId ?? this.edgeCycleAnchorNodeId,
       direction,
@@ -865,25 +673,22 @@ export class UnfurlSession {
       this.cycleIncidentEdges(reverse);
       return;
     }
-    const ids = this.frontier.orderedNodeIds;
-    if (ids.length === 0) return;
-    const curIdx = this.selectedNodeId ? ids.indexOf(this.selectedNodeId) : -1;
-    const nextIdx =
-      curIdx === -1
-        ? reverse
-          ? ids.length - 1
-          : 0
-        : (curIdx + (reverse ? -1 : 1) + ids.length) % ids.length;
-    const nextId = ids[nextIdx];
+    const nextId = resolveSequentialNodeTarget(
+      this.frontier,
+      this.selectedNodeId,
+      reverse,
+    );
     if (nextId) {
       this.focusNodeAndRevealInCamera(nextId);
     }
   }
 
   climbFocusToParent(): void {
-    if (!this.frontier || !this.selectedNodeId) return;
-    const parentId = this.frontier.nodes[this.selectedNodeId]?.parentId ?? null;
-    if (parentId && this.frontier.nodes[parentId]) {
+    const parentId = resolveParentFocusTarget(
+      this.frontier,
+      this.selectedNodeId,
+    );
+    if (parentId) {
       this.focusNodeAndRevealInCamera(parentId);
     }
   }
@@ -910,46 +715,26 @@ export class UnfurlSession {
   }
 
   cycleIncidentEdges(reverse = false): void {
-    if (!this.frontier || this.frontier.edges.length === 0) return;
     const anchor = this.selectedNodeId ?? this.edgeCycleAnchorNodeId;
     if (anchor) {
       this.edgeCycleAnchorNodeId = anchor;
     }
-    const incident = anchor
-      ? this.frontier.edges.filter(
-          (e) => e.source === anchor || e.target === anchor,
-        )
-      : [];
-    const pool = incident.length > 0 ? incident : this.frontier.edges;
-    const curIdx = this.selectedEdgeId
-      ? pool.findIndex((e) => e.id === this.selectedEdgeId)
-      : -1;
-    const nextIdx =
-      curIdx === -1
-        ? reverse
-          ? pool.length - 1
-          : 0
-        : (curIdx + (reverse ? -1 : 1) + pool.length) % pool.length;
-    const nextEdge = pool[nextIdx];
+    const nextEdge = resolveNextIncidentEdge(
+      this.frontier,
+      anchor,
+      this.selectedEdgeId,
+      reverse,
+    );
     if (!nextEdge) return;
 
-    const screenMid =
-      this.controller?.getEdgeScreenMidpoint(nextEdge.id) ?? { x: 400, y: 240 };
+    const screenMid = fallbackEdgeScreenAnchor(
+      this.controller?.getEdgeScreenMidpoint(nextEdge.id) ?? null,
+    );
     this.selectEdge(nextEdge.id, screenMid);
 
-    const srcRect = this.scene?.nodes[nextEdge.source]?.worldRect;
-    const dstRect = this.scene?.nodes[nextEdge.target]?.worldRect;
-    if (srcRect && dstRect) {
-      const midX =
-        (srcRect.x + dstRect.x + (srcRect.width + dstRect.width) * 0.5) * 0.5;
-      const midY =
-        (srcRect.y + dstRect.y + (srcRect.height + dstRect.height) * 0.5) * 0.5;
-      this.controller?.ensureWorldRectVisible({
-        x: midX - 40,
-        y: midY - 20,
-        width: 80,
-        height: 40,
-      });
+    const revealRect = computeEdgeMidRevealRect(this.scene, nextEdge);
+    if (revealRect) {
+      this.controller?.ensureWorldRectVisible(revealRect);
     }
   }
 
@@ -1410,12 +1195,7 @@ export class UnfurlSession {
   }
 
   dispose(): void {
-    this.detachShortcutListener();
-    if (this.ownsController && this.controller) {
-      this.controller.dispose();
-      this.controller = null;
-      this.ownsController = false;
-    }
+    this.detachCanvas();
     this.layoutClient.dispose();
     this.listeners.clear();
   }

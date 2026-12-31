@@ -1,5 +1,6 @@
-import type { UnfurlSnapshot, UnfurlStore } from "../state/unfurl-store.ts";
-import { CloseIcon, CodeJumpIcon } from "./Icons.tsx";
+import type { UnfurlSnapshot, UnfurlStore } from "../../state/unfurl-store.ts";
+import { HudButton, SemanticBadge } from "../primitives/HudPrimitives.tsx";
+import { CloseIcon, CodeJumpIcon } from "../primitives/Icons.tsx";
 
 interface NodeInspectorHudProps {
   readonly snapshot: UnfurlSnapshot;
@@ -36,34 +37,36 @@ export function NodeInspectorHud({ snapshot, store }: NodeInspectorHudProps) {
   return (
     <aside className="hud-surface inspector-card" data-testid="node-inspector">
       <div className="popover-header">
-        <div style={{ minWidth: 0 }}>
+        <div className="truncate-col">
           <div className="inspector-title-row">
             <h3 className="inspector-title">{el.title}</h3>
             {diffStatus && diffStatus !== "unchanged" && (
-              <span
-                className={`diff-badge diff-badge-${diffStatus}`}
-                data-testid="inspector-diff-badge"
+              <SemanticBadge
+                tone={diffStatus}
+                testId="inspector-diff-badge"
               >
                 {diffStatus.toUpperCase()}
-              </span>
+              </SemanticBadge>
             )}
           </div>
           <div className="inspector-fqn">{el.technology ?? el.id}</div>
         </div>
-        <button
-          type="button"
-          className="hud-btn hud-btn-icon"
+        <HudButton
+          iconOnly
           aria-label="Close inspector"
           onClick={() => store.selectNode(null)}
         >
           <CloseIcon />
-        </button>
+        </HudButton>
       </div>
 
       {el.description && <p className="inspector-desc">{el.description}</p>}
 
       {el.sourceLocation && (
-        <div className="inspector-source-loc" data-testid="inspector-source-loc">
+        <div
+          className="inspector-source-loc"
+          data-testid="inspector-source-loc"
+        >
           <CodeJumpIcon size={12} />
           <span>
             {el.sourceLocation.file}:{el.sourceLocation.line}
@@ -105,10 +108,7 @@ export function NodeInspectorHud({ snapshot, store }: NodeInspectorHudProps) {
       )}
 
       {boundaryRels.length > 0 && (
-        <div
-          className="inspector-links"
-          data-testid="inspector-boundary-rels"
-        >
+        <div className="inspector-links" data-testid="inspector-boundary-rels">
           <div className="popover-meta">
             Boundary relations ({boundaryRels.length})
           </div>
@@ -129,9 +129,8 @@ export function NodeInspectorHud({ snapshot, store }: NodeInspectorHudProps) {
 
       <div className="inspector-actions">
         {hasChildren && (
-          <button
-            type="button"
-            className="hud-btn hud-btn-primary"
+          <HudButton
+            variant="primary"
             data-testid="inspector-unfurl-btn"
             onClick={() =>
               void store.toggleUnfurl(
@@ -141,46 +140,42 @@ export function NodeInspectorHud({ snapshot, store }: NodeInspectorHudProps) {
             }
           >
             {isContainer ? "Refurl" : `Unfurl +${fNode.hiddenDescendantCount}`}
-          </button>
+          </HudButton>
         )}
 
-        <button
-          type="button"
-          className={`hud-btn ${isBlastTarget ? "hud-btn-primary" : "hud-btn-subtle"}`}
+        <HudButton
+          variant={isBlastTarget ? "primary" : "subtle"}
           data-testid="inspector-blast-btn"
           title="Cycle Downstream / Upstream / Both Blast Radius (A)"
           onClick={() => void store.cycleBlastRadius(selectedNodeId)}
         >
           {isBlastTarget ? "Next Blast (A)" : "Blast Radius"}
-        </button>
+        </HudButton>
 
-        <button
-          type="button"
-          className="hud-btn hud-btn-subtle"
+        <HudButton
+          variant="subtle"
           data-testid="inspector-path-btn"
           title="Trace & Unfurl Path from this node (P)"
           onClick={() => store.setPathTraceOpen(true)}
         >
           Trace Path
-        </button>
+        </HudButton>
 
-        <button
-          type="button"
-          className={`hud-btn ${isSpotlightedTarget ? "hud-btn-primary" : "hud-btn-subtle"}`}
+        <HudButton
+          variant={isSpotlightedTarget ? "primary" : "subtle"}
           data-testid="inspector-spotlight-btn"
           onClick={() => void store.toggleSpotlight(selectedNodeId)}
         >
           {isSpotlightedTarget ? "Exit Spotlight" : "Spotlight"}
-        </button>
+        </HudButton>
 
         {hasChildren && (
-          <button
-            type="button"
-            className="hud-btn hud-btn-subtle"
+          <HudButton
+            variant="subtle"
             onClick={() => void store.enterScope(selectedNodeId)}
           >
             Focus Scope
-          </button>
+          </HudButton>
         )}
       </div>
     </aside>

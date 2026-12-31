@@ -1,14 +1,17 @@
 import type {
-  DiffRollupCounts,
-  DiffStatus,
   DisplayEdgeItem,
   DisplayList,
   DisplayNodeItem,
   ElementShape,
   LodTier,
   Point,
-  TraceRole,
 } from "@unfurl/contracts";
+import {
+  formatDiffSummaryBadge,
+  resolveSemanticStroke,
+  UNFURL_FONTS,
+  UNFURL_RADII,
+} from "../core/design-tokens.ts";
 import {
   ACTIVE_MAX_TEXT_PX,
   formatEdgeDisplayLabel,
@@ -21,64 +24,8 @@ import {
   type SemanticTone,
 } from "./theme.ts";
 
-function resolveSemanticHighlight(
-  palette: CanvasPalette,
-  traceRole?: TraceRole,
-  diffStatus?: DiffStatus,
-): { readonly color: string; readonly width: number; readonly dashed: boolean } | null {
-  if (diffStatus === "added") {
-    return { color: palette.diffAdded, width: 1.75, dashed: false };
-  }
-  if (diffStatus === "removed") {
-    return { color: palette.diffRemoved, width: 1.6, dashed: true };
-  }
-  if (diffStatus === "modified") {
-    return { color: palette.diffModified, width: 1.75, dashed: false };
-  }
-  if (traceRole === "upstream") {
-    return { color: palette.traceUpstream, width: 1.8, dashed: false };
-  }
-  if (traceRole === "downstream") {
-    return { color: palette.traceDownstream, width: 1.8, dashed: false };
-  }
-  if (
-    traceRole === "origin" ||
-    traceRole === "target" ||
-    traceRole === "on-path" ||
-    traceRole === "bidirectional"
-  ) {
-    return { color: palette.tracePath, width: 1.85, dashed: false };
-  }
-  return null;
-}
-
-function formatDiffSummaryLabel(
-  status?: DiffStatus,
-  counts?: DiffRollupCounts | null,
-): { readonly text: string; readonly color: "added" | "removed" | "modified" } | null {
-  if (counts && counts.added + counts.removed + counts.modified > 0) {
-    const parts: string[] = [];
-    if (counts.added > 0) parts.push(`+${counts.added}`);
-    if (counts.modified > 0) parts.push(`~${counts.modified}`);
-    if (counts.removed > 0) parts.push(`-${counts.removed}`);
-    const color =
-      counts.added > 0 && counts.removed === 0 && counts.modified === 0
-        ? "added"
-        : counts.removed > 0 && counts.added === 0 && counts.modified === 0
-          ? "removed"
-          : "modified";
-    return { text: parts.join(" "), color };
-  }
-  if (status === "added") return { text: "+", color: "added" };
-  if (status === "removed") return { text: "−", color: "removed" };
-  if (status === "modified") return { text: "~", color: "modified" };
-  return null;
-}
-
-const SANS_FONT =
-  '-apple-system, BlinkMacSystemFont, "Inter", "SF Pro Display", "PingFang SC", "Segoe UI", sans-serif';
-const MONO_FONT =
-  '"JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace';
+const SANS_FONT = UNFURL_FONTS.sans;
+const MONO_FONT = UNFURL_FONTS.mono;
 
 function roundRectPath(
   ctx: CanvasRenderingContext2D,
@@ -471,8 +418,10 @@ export class Canvas2DPainter {
     const { rect } = node;
     const removedMult = node.frontier.diffStatus === "removed" ? 0.68 : 1;
     const alpha = node.opacity * (node.isSpotlighted ? 1 : 0.14) * removedMult;
-    const sem = resolveSemanticHighlight(
+    const sem = resolveSemanticStroke(
       palette,
+      tone.stroke,
+      1,
       node.frontier.traceRole,
       node.frontier.diffStatus,
     );
@@ -481,23 +430,23 @@ export class Canvas2DPainter {
     ctx.globalAlpha = alpha;
 
     // Subtle recessed architectural frame (no heavy header band, no dashed clutter)
-    roundRectPath(ctx, rect.x, rect.y, rect.width, rect.height, 10);
+    roundRectPath(ctx, rect.x, rect.y, rect.width, rect.height, UNFURL_RADII.xl);
     ctx.fillStyle = tone.containerFill;
     ctx.fill();
 
-    if (sem?.dashed) {
+    if (sem.dashed) {
       ctx.setLineDash([5, 4]);
     }
     ctx.lineWidth = node.isSelected
       ? 1.75
-      : sem
+      : sem.active
         ? sem.width
         : node.isHovered
           ? 1.4
           : 1;
     ctx.strokeStyle = node.isSelected
       ? palette.selectionRing
-      : sem
+      : sem.active
         ? sem.color
         : node.isHovered
           ? palette.hoverRing
@@ -569,8 +518,10 @@ export class Canvas2DPainter {
     const { rect } = node;
     const removedMult = node.frontier.diffStatus === "removed" ? 0.68 : 1;
     const alpha = node.opacity * (node.isSpotlighted ? 1 : 0.14) * removedMult;
-    const sem = resolveSemanticHighlight(
+    const sem = resolveSemanticStroke(
       palette,
+      tone.stroke,
+      1,
       node.frontier.traceRole,
       node.frontier.diffStatus,
     );
@@ -586,7 +537,7 @@ export class Canvas2DPainter {
     }
 
     const shape = el.style.shape;
-    roundRectPath(ctx, rect.x, rect.y, rect.width, rect.height, 8);
+    roundRectPath(ctx, rect.x, rect.y, rect.width, rect.height, UNFURL_RADII.md);
     ctx.fillStyle = tone.fill;
     ctx.fill();
 
@@ -594,21 +545,21 @@ export class Canvas2DPainter {
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
-    if (sem?.dashed || el.style.border === "dashed") {
+    if (sem.dashed || el.style.border === "dashed") {
       ctx.setLineDash([5, 4]);
     } else if (el.style.border === "dotted") {
       ctx.setLineDash([2, 3]);
     }
     ctx.lineWidth = node.isSelected
       ? 1.85
-      : sem
+      : sem.active
         ? sem.width
         : node.isHovered
           ? 1.4
           : 1;
     ctx.strokeStyle = node.isSelected
       ? palette.selectionRing
-      : sem
+      : sem.active
         ? sem.color
         : node.isHovered
           ? palette.hoverRing
@@ -702,22 +653,18 @@ export class Canvas2DPainter {
 
     // Compact bottom-right diff roll-up badge OR trace hop badge at LOD <= 1
     if (lod <= 1) {
-      const diffLabel = formatDiffSummaryLabel(
+      const diffLabel = formatDiffSummaryBadge(
+        palette,
         node.frontier.diffStatus,
         node.frontier.diffCounts,
       );
       if (diffLabel) {
-        const bColor =
-          diffLabel.color === "added"
-            ? palette.diffAdded
-            : diffLabel.color === "removed"
-              ? palette.diffRemoved
-              : palette.diffModified;
+        const bColor = diffLabel.color;
         ctx.font = `600 9.5px ${MONO_FONT}`;
         const bw = Math.max(18, Math.ceil(diffLabel.text.length * 6.4 + 10));
         const bx = rect.x + rect.width - bw - 8;
         const by = rect.y + rect.height - 20;
-        roundRectPath(ctx, bx, by, bw, 15, 4);
+        roundRectPath(ctx, bx, by, bw, 15, UNFURL_RADII.xs);
         ctx.fillStyle = palette.edgePillBg;
         ctx.fill();
         ctx.lineWidth = 1;
@@ -732,12 +679,12 @@ export class Canvas2DPainter {
         node.frontier.hopDistance !== undefined &&
         node.frontier.hopDistance !== null &&
         node.frontier.hopDistance > 0 &&
-        sem
+        sem.active
       ) {
         const hopTxt = `#${node.frontier.hopDistance}`;
         const bx = rect.x + rect.width - 30;
         const by = rect.y + rect.height - 20;
-        roundRectPath(ctx, bx, by, 22, 15, 4);
+        roundRectPath(ctx, bx, by, 22, 15, UNFURL_RADII.xs);
         ctx.fillStyle = palette.badgeBg;
         ctx.fill();
         ctx.fillStyle = sem.color;
@@ -761,14 +708,16 @@ export class Canvas2DPainter {
     const isActive = item.isSelected || item.isHovered;
     const removedMult = item.edge.diffStatus === "removed" ? 0.68 : 1;
     const alpha = item.opacity * (item.isSpotlighted ? 1 : 0.1) * removedMult;
-    const sem = resolveSemanticHighlight(
+    const sem = resolveSemanticStroke(
       palette,
+      palette.edgeStroke,
+      1.3,
       item.edge.traceRole,
       item.edge.diffStatus,
     );
     const strokeColor = isActive
       ? palette.edgeHighlight
-      : sem
+      : sem.active
         ? sem.color
         : palette.edgeStroke;
 
@@ -780,9 +729,9 @@ export class Canvas2DPainter {
     ctx.lineJoin = "round";
 
     // Uniform stroke weight across all edges; two clean styles (solid vs crisp [5, 4] dash)
-    ctx.lineWidth = isActive ? 1.85 : sem ? 1.65 : 1.3;
+    ctx.lineWidth = isActive ? 1.85 : sem.active ? 1.65 : 1.3;
     if (
-      sem?.dashed ||
+      sem.dashed ||
       item.edge.line === "dashed" ||
       item.edge.line === "dotted"
     ) {
@@ -837,8 +786,10 @@ export class Canvas2DPainter {
 
     const isCompact = item.labelMode === "compact";
     const isBundled = item.edge.count > 1;
-    const sem = resolveSemanticHighlight(
+    const sem = resolveSemanticStroke(
       palette,
+      palette.edgeStroke,
+      1.3,
       item.edge.traceRole,
       item.edge.diffStatus,
     );
@@ -853,7 +804,7 @@ export class Canvas2DPainter {
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    const isPill = isCompact || isBundled || isActive || sem !== null;
+    const isPill = isCompact || isBundled || isActive || sem.active;
     ctx.font = `${isPill ? "500" : "400"} 10.5px ${isCompact ? MONO_FONT : SANS_FONT}`;
     const maxTextW = isActive ? ACTIVE_MAX_TEXT_PX : RESTING_MAX_TEXT_PX + 4;
     const { truncated, width: textW } = this.cachedEdgeLabel(
@@ -868,20 +819,20 @@ export class Canvas2DPainter {
       const px = item.labelAnchor.x - pillW / 2;
       const py = item.labelAnchor.y - pillH / 2;
 
-      roundRectPath(ctx, px, py, pillW, pillH, 6);
+      roundRectPath(ctx, px, py, pillW, pillH, UNFURL_RADII.sm);
       ctx.fillStyle = palette.edgePillBg;
       ctx.fill();
       ctx.lineWidth = 1;
       ctx.strokeStyle = isActive
         ? palette.edgeHighlight
-        : sem
+        : sem.active
           ? sem.color
           : palette.edgePillBorder;
       ctx.stroke();
 
       ctx.fillStyle = isActive
         ? palette.edgeHighlight
-        : sem
+        : sem.active
           ? sem.color
           : palette.edgePillText;
     } else {
@@ -896,7 +847,7 @@ export class Canvas2DPainter {
         item.labelAnchor.y - haloH / 2,
         haloW,
         haloH,
-        4,
+        UNFURL_RADII.xs,
       );
       ctx.fillStyle = palette.background;
       ctx.fill();

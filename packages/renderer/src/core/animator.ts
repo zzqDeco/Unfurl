@@ -12,6 +12,7 @@ import type {
   Rect,
   TransitionLineage,
 } from "@unfurl/contracts";
+import { UNFURL_SPRINGS } from "./design-tokens.ts";
 import {
   layoutEdgeLabels,
   type LabelLayoutEdgeInput,
@@ -89,9 +90,9 @@ function computePointsBounds(pts: readonly Point[]): Rect {
   };
 }
 
-const NODE_OMEGA = 26;
-const EDGE_OMEGA = 24;
-const CAMERA_OMEGA = 22;
+const NODE_OMEGA = UNFURL_SPRINGS.nodeOmega;
+const EDGE_OMEGA = UNFURL_SPRINGS.edgeOmega;
+const CAMERA_OMEGA = UNFURL_SPRINGS.cameraOmega;
 
 function buildNodeActions(
   node: LayoutNode,
