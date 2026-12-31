@@ -24,6 +24,19 @@ export {
 } from "./hit-map.ts";
 export { resolveLodTier } from "./lod.ts";
 export {
+  computeMinimapLayout,
+  isPointInMinimap,
+  MINIMAP_HEIGHT,
+  MINIMAP_MARGIN,
+  MINIMAP_MIN_VIEWPORT_H,
+  MINIMAP_MIN_VIEWPORT_W,
+  MINIMAP_PADDING,
+  MINIMAP_WIDTH,
+  minimapPointToCamera,
+  projectWorldRectToMinimap,
+  type MinimapLayout,
+} from "./minimap.ts";
+export {
   computeEdgeLabelAnchor,
   DEFAULT_EDGE_SAMPLES,
   normalizeOrthogonalPolyline,

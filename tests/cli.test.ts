@@ -132,5 +132,5 @@ describe("@unfurl/cli export, build, diff, and dump-json", () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

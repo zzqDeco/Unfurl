@@ -5,7 +5,10 @@ import { promisify } from "node:util";
 import type { ArchModel, SourceLocation } from "@unfurl/contracts";
 import {
   detectSourceKind,
+  extractFromGoWorkspace,
   extractFromInfraManifests,
+  extractFromPythonWorkspace,
+  extractFromRustWorkspace,
   extractFromTsWorkspace,
 } from "@unfurl/extractors";
 import * as vscode from "vscode";
@@ -51,6 +54,15 @@ async function loadModelForTarget(
   if (kind === "ts") {
     return extractFromTsWorkspace(targetPath);
   }
+  if (kind === "go") {
+    return extractFromGoWorkspace(targetPath);
+  }
+  if (kind === "rust") {
+    return extractFromRustWorkspace(targetPath);
+  }
+  if (kind === "py") {
+    return extractFromPythonWorkspace(targetPath);
+  }
   if (kind === "infra") {
     return extractFromInfraManifests(targetPath);
   }
@@ -94,7 +106,13 @@ function chooseTargetFromContext(): {
 
   if (editorFile) {
     const ext = extname(editorFile).toLowerCase();
-    if (ext === ".c4" || ext === ".likec4" || ext === ".yml" || ext === ".yaml" || ext === ".json") {
+    if (
+      ext === ".c4" ||
+      ext === ".likec4" ||
+      ext === ".yml" ||
+      ext === ".yaml" ||
+      ext === ".json"
+    ) {
       return { targetPath: editorFile, workspaceRoot };
     }
   }
@@ -327,13 +345,20 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       const ext = extname(doc.fileName).toLowerCase();
+      const base = basename(doc.fileName).toLowerCase();
       if (
         ext === ".c4" ||
         ext === ".likec4" ||
         ext === ".ts" ||
         ext === ".tsx" ||
+        ext === ".go" ||
+        ext === ".rs" ||
+        ext === ".py" ||
         ext === ".yml" ||
-        ext === ".yaml"
+        ext === ".yaml" ||
+        base === "go.mod" ||
+        base === "cargo.toml" ||
+        base === "pyproject.toml"
       ) {
         void manager.reloadCurrentModel();
       }

@@ -59,6 +59,7 @@ export interface ShortcutSessionHost {
   readonly toggleSpotlight: (nodeId: string | null) => Promise<void>;
   readonly setDirection: (direction: LayoutDirection) => Promise<void>;
   readonly setTheme: (mode: CanvasThemeMode) => void;
+  readonly toggleMinimap: () => void;
 }
 
 export interface ShortcutDispatchOptions {
@@ -192,9 +193,14 @@ export function handleSessionShortcutKeyDown(
       return;
     }
   }
-  if (lower === "m" && diffOverlay) {
+  if (lower === "m") {
+    if (!e.shiftKey && diffOverlay) {
+      e.preventDefault();
+      void host.setDiffOnlyChanges(!state.diffOnlyChanges);
+      return;
+    }
     e.preventDefault();
-    void host.setDiffOnlyChanges(!state.diffOnlyChanges);
+    host.toggleMinimap();
     return;
   }
   if (lower === "n" && diffOverlay) {

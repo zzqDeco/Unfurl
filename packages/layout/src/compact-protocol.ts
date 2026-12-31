@@ -32,6 +32,15 @@ export interface CompactLayoutEdgeInput {
 export interface CompactPrevNodeGeometry {
   readonly localRect: Rect;
   readonly worldRect: Rect;
+  readonly mode: FrontierNodeMode;
+  readonly childIds: readonly Fqn[];
+  readonly headerHeight: number;
+}
+
+export interface CompactPrevEdgeGeometry {
+  readonly source: Fqn;
+  readonly target: Fqn;
+  readonly points: readonly Point[];
 }
 
 export interface CompactLayoutInput {
@@ -40,7 +49,9 @@ export interface CompactLayoutInput {
   readonly orderedNodeIds: readonly Fqn[];
   readonly nodes: Readonly<Record<Fqn, CompactLayoutNodeInput>>;
   readonly edges: readonly CompactLayoutEdgeInput[];
+  readonly prevDirection?: LayoutDirection | null;
   readonly prevNodes: Readonly<Record<Fqn, CompactPrevNodeGeometry>> | null;
+  readonly prevEdges?: Readonly<Record<string, CompactPrevEdgeGeometry>> | null;
 }
 
 export interface CompactLayoutNodeOutput {
@@ -59,12 +70,15 @@ export interface CompactLayoutOutput {
   readonly bounds: Rect;
   readonly nodes: Readonly<Record<Fqn, CompactLayoutNodeOutput>>;
   readonly edges: readonly CompactLayoutEdgeOutput[];
+  readonly frozenContainerCount?: number;
+  readonly frozenNodeCount?: number;
+  readonly fullSceneReused?: boolean;
 }
 
 /**
  * Projects a rich FrontierGraph + previous LayoutScene into a pure-geometry Worker payload,
  * stripping ElementSpec metadata, atomicRelations arrays, and boundarySelfRelations so
- * structured-clone IPC stays tiny even on multi-thousand-relation architectures.
+ * structured-clone IPC stays tiny while supplying enough prior geometry for clean-subtree freezing.
  */
 export function toCompactLayoutInput(
   frontier: FrontierGraph,
@@ -111,7 +125,11 @@ export function toCompactLayoutInput(
   }
 
   let prevNodes: Record<Fqn, CompactPrevNodeGeometry> | null = null;
+  let prevEdges: Record<string, CompactPrevEdgeGeometry> | null = null;
+  let prevDirection: LayoutDirection | null = null;
+
   if (prevScene && prevScene.orderedNodeIds.length > 0) {
+    prevDirection = prevScene.direction;
     prevNodes = {};
     for (const id of prevScene.orderedNodeIds) {
       const n = prevScene.nodes[id];
@@ -119,6 +137,18 @@ export function toCompactLayoutInput(
       prevNodes[id] = {
         localRect: n.localRect,
         worldRect: n.worldRect,
+        mode: n.mode,
+        childIds: n.frontier.childIds,
+        headerHeight: n.headerHeight,
+      };
+    }
+    prevEdges = {};
+    for (let i = 0; i < prevScene.edges.length; i++) {
+      const e = prevScene.edges[i]!;
+      prevEdges[e.id] = {
+        source: e.source,
+        target: e.target,
+        points: e.points,
       };
     }
   }
@@ -129,7 +159,9 @@ export function toCompactLayoutInput(
     orderedNodeIds: frontier.orderedNodeIds,
     nodes,
     edges,
+    prevDirection,
     prevNodes,
+    prevEdges,
   };
 }
 

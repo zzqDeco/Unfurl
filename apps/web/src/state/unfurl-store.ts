@@ -57,6 +57,7 @@ export interface UnfurlSnapshot {
   readonly staticWorkspaces: readonly StaticWorkspaceEntry[];
   readonly activeWorkspaceId: string | null;
   readonly theme: CanvasThemeMode;
+  readonly minimapVisible: boolean;
   readonly cmdKOpen: boolean;
   readonly loading: boolean;
   readonly error: string | null;
@@ -81,12 +82,14 @@ export interface UnfurlTestApi {
     readonly diffOnlyChanges: boolean;
     readonly rootScope: string | null;
     readonly inspectorVisible: boolean;
+    readonly minimapVisible: boolean;
   };
   readonly getModel: () => ArchModel | null;
   readonly getCamera: () => CameraState | null;
   readonly getNodeScreenRect: (id: string) => Rect | null;
   readonly getNodeWorldRect: (id: string) => Rect | null;
   readonly getEdgeScreenMidpoint: (edgeId: string) => Point | null;
+  readonly getMinimapRect: () => Rect | null;
   readonly exportSvg: (options?: SvgExportOptions) => string | null;
   readonly waitForIdle: () => Promise<void>;
   readonly mountEmbedded: (
@@ -194,6 +197,7 @@ export class UnfurlStore {
       staticWorkspaces: this.staticWorkspaces,
       activeWorkspaceId: this.activeWorkspaceId,
       theme: s.theme,
+      minimapVisible: s.minimapVisible,
       cmdKOpen: this.cmdKOpen,
       loading: s.loading,
       error: s.error,
@@ -432,6 +436,14 @@ export class UnfurlStore {
     this.session.setTheme(mode);
   }
 
+  setMinimapVisible(visible: boolean): void {
+    this.session.setMinimapVisible(visible);
+  }
+
+  toggleMinimap(): void {
+    this.session.toggleMinimap();
+  }
+
   private closeAllModals(): void {
     this.cmdKOpen = false;
     this.viewsOpen = false;
@@ -516,6 +528,7 @@ export class UnfurlStore {
           diffOnlyChanges: Boolean(s.state.diffOnlyChanges),
           rootScope: s.state.rootScope,
           inspectorVisible: this.inspectorVisible,
+          minimapVisible: s.minimapVisible,
         };
       },
       getModel: () => this.session.getSnapshot().model,
@@ -524,6 +537,7 @@ export class UnfurlStore {
       getNodeWorldRect: (id: string) => this.session.getNodeWorldRect(id),
       getEdgeScreenMidpoint: (edgeId: string) =>
         this.session.getEdgeScreenMidpoint(edgeId),
+      getMinimapRect: () => this.session.getMinimapScreenRect(),
       exportSvg: (options?: SvgExportOptions) => this.session.exportSvg(options),
       waitForIdle: () => this.session.waitForIdle(),
       mountEmbedded: (canvas, model, keyboardScope = "element") =>

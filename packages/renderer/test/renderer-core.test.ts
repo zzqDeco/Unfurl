@@ -6,12 +6,19 @@ import {
 } from "@unfurl/contracts";
 import {
   computeEdgeLabelAnchor,
+  computeMinimapLayout,
   createSpring,
   DEFAULT_EDGE_SAMPLES,
   findSpatialNeighbor,
   formatEdgeDisplayLabel,
+  isPointInMinimap,
   layoutEdgeLabels,
+  MINIMAP_HEIGHT,
+  MINIMAP_MARGIN,
+  MINIMAP_WIDTH,
+  minimapPointToCamera,
   normalizeOrthogonalPolyline,
+  projectWorldRectToMinimap,
   renderSceneToSvg,
   resamplePolyline,
   resolveLodTier,
@@ -696,5 +703,87 @@ describe("@unfurl/renderer headless core", () => {
     );
     expect(tightHovered.get("tight-single")?.mode).toBe("full");
     expect(tightHovered.get("tight-single")?.text).toContain("单条很长的中文描述文案");
+  });
+
+  test("headless minimap geometry computes bottom-left layout, auto-hides on compact viewports, projects nodes, and maps clicks to camera center", () => {
+    const worldBounds = { x: 0, y: 0, width: 1200, height: 800 };
+    const camera = { panX: 40, panY: 20, zoom: 1.25 };
+
+    // Auto-hides on compact embedded widgets (< 520 x 340) or empty bounds
+    expect(computeMinimapLayout(worldBounds, camera, 420, 280)).toBeNull();
+    expect(computeMinimapLayout(undefined, camera, 1280, 720)).toBeNull();
+    expect(
+      computeMinimapLayout({ x: 0, y: 0, width: 0, height: 0 }, camera, 1280, 720),
+    ).toBeNull();
+
+    const layout = computeMinimapLayout(worldBounds, camera, 1280, 720);
+    expect(layout).not.toBeNull();
+    expect(layout!.panelRect).toEqual({
+      x: MINIMAP_MARGIN,
+      y: 720 - MINIMAP_HEIGHT - MINIMAP_MARGIN,
+      width: MINIMAP_WIDTH,
+      height: MINIMAP_HEIGHT,
+    });
+
+    // Hit detection inside vs outside the minimap panel
+    expect(
+      isPointInMinimap(
+        layout,
+        layout!.panelRect.x + 20,
+        layout!.panelRect.y + 20,
+      ),
+    ).toBe(true);
+    expect(isPointInMinimap(layout, 500, 100)).toBe(false);
+
+    // Project a world card and round-trip clicking its projected center -> centers viewport on the card
+    const targetCard = { x: 800, y: 500, width: 200, height: 100 };
+    const miniRect = projectWorldRectToMinimap(layout!, targetCard);
+    expect(miniRect.x).toBeGreaterThanOrEqual(layout!.contentRect.x);
+    expect(miniRect.y).toBeGreaterThanOrEqual(layout!.contentRect.y);
+    expect(miniRect.x + miniRect.width).toBeLessThanOrEqual(
+      layout!.contentRect.x + layout!.contentRect.width + 0.5,
+    );
+
+    const clickX = miniRect.x + miniRect.width * 0.5;
+    const clickY = miniRect.y + miniRect.height * 0.5;
+    const nextCam = minimapPointToCamera(
+      layout!,
+      clickX,
+      clickY,
+      camera,
+      1280,
+      720,
+    );
+    expect(nextCam.zoom).toBe(camera.zoom);
+    // World center of targetCard (900, 550) should map to screen center (640, 360)
+    expect(900 * nextCam.zoom + nextCam.panX).toBeCloseTo(640, 3);
+    expect(550 * nextCam.zoom + nextCam.panY).toBeCloseTo(360, 3);
+
+    // SceneAnimator emits full non-culled minimapNodes + worldBounds even when cards are panned off-screen
+    const animator = new SceneAnimator();
+    const s1 = makeSimpleScene(true);
+    animator.transitionTo(
+      s1,
+      {
+        enteredFrom: new Map(),
+        exitedInto: new Map(),
+        edgeSplitFrom: new Map(),
+        edgeMergedInto: new Map(),
+      },
+      { panX: -5000, panY: -5000, zoom: 1 },
+    );
+    const frame = animator.buildFrame(1280, 720, {
+      hoveredNodeId: null,
+      hoveredEdgeId: null,
+      selectedNodeId: asFqn("pay"),
+      selectedEdgeId: null,
+    });
+    expect(frame.displayList.nodes.length).toBe(0); // culled off-screen
+    expect(frame.displayList.minimapNodes?.length).toBe(3); // full overview retained for radar
+    expect(frame.displayList.worldBounds?.width).toBeGreaterThan(500);
+    expect(
+      frame.displayList.minimapNodes?.find((n) => n.id === asFqn("pay"))
+        ?.isSelected,
+    ).toBe(true);
   });
 });

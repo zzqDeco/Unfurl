@@ -7,6 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   ArchModel,
   Fqn,
@@ -16,6 +17,8 @@ import type {
 import { CompoundIncrementalLayouter } from "@unfurl/layout";
 import { computeArchDiff, projectFrontier } from "@unfurl/projection";
 import { renderSceneToSvg, type CanvasThemeMode } from "@unfurl/renderer/core";
+
+const SELF_DIR = dirname(fileURLToPath(import.meta.url));
 
 export interface StaticWorkspaceSpec {
   readonly id: string;
@@ -88,7 +91,25 @@ export async function renderModelToSvg(
 }
 
 export function resolveWebAppDir(): string {
-  return resolve(import.meta.dir, "../../web");
+  return resolve(SELF_DIR, "../../web");
+}
+
+/**
+ * Resolves the built Web Studio directory across both packed `@zzqdeco/unfurl-cli`
+ * installations (`dist/web`) and local monorepo checkouts (`apps/web/dist`).
+ */
+export function resolveWebDistDir(): string {
+  const candidates = [
+    join(SELF_DIR, "web"),
+    resolve(SELF_DIR, "../web"),
+    resolve(SELF_DIR, "../../web/dist"),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "index.html"))) {
+      return dir;
+    }
+  }
+  return candidates[candidates.length - 1]!;
 }
 
 export function buildStaticSiteDir(
@@ -96,7 +117,7 @@ export function buildStaticSiteDir(
   workspaces: readonly StaticWorkspaceSpec[],
   options: { readonly defaultWorkspaceId?: string; readonly title?: string } = {},
 ): void {
-  const webDistDir = join(resolveWebAppDir(), "dist");
+  const webDistDir = resolveWebDistDir();
   if (!existsSync(join(webDistDir, "index.html"))) {
     throw new Error(
       `Built web studio not found at '${webDistDir}'. Run 'bun run build' first.`,
@@ -128,48 +149,82 @@ export function buildStaticSiteDir(
   writeFileSync(indexPath, html, "utf8");
 }
 
+interface DynamicBundlerApi {
+  readonly build: (config: Record<string, unknown>) => Promise<{
+    readonly success: boolean;
+    readonly logs: ReadonlyArray<{ readonly message: string }>;
+    readonly outputs: ReadonlyArray<{
+      readonly path: string;
+      text: () => Promise<string>;
+    }>;
+  }>;
+}
+
+async function loadStandaloneRuntimeAssets(): Promise<{
+  readonly jsText: string;
+  readonly cssText: string;
+}> {
+  const webDistDir = resolveWebDistDir();
+  const prebuiltJs = join(webDistDir, "standalone-runtime.iife.js");
+  const prebuiltCss = join(webDistDir, "standalone-runtime.css");
+
+  if (existsSync(prebuiltJs) && existsSync(prebuiltCss)) {
+    return {
+      jsText: readFileSync(prebuiltJs, "utf8"),
+      cssText: readFileSync(prebuiltCss, "utf8"),
+    };
+  }
+
+  // Fallback for unbuilt monorepo checkouts when running under Bun
+  const webDir = resolveWebAppDir();
+  const entry = join(webDir, "src/main.tsx");
+  const maybeRuntime = (globalThis as Record<string, unknown>)["Bun"] as
+    | DynamicBundlerApi
+    | undefined;
+  if (maybeRuntime && typeof maybeRuntime.build === "function" && existsSync(entry)) {
+    const buildResult = await maybeRuntime.build({
+      entrypoints: [entry],
+      target: "browser",
+      format: "iife",
+      splitting: false,
+      minify: true,
+      define: {
+        "import.meta.hot": "undefined",
+        "import.meta.url": '""',
+        "process.env.NODE_ENV": '"production"',
+      },
+    });
+    if (!buildResult.success) {
+      const msgs = buildResult.logs.map((l) => l.message).join("\n");
+      throw new Error(`Failed to bundle single-file studio HTML:\n${msgs}`);
+    }
+    let jsText = "";
+    let cssText = "";
+    for (const output of buildResult.outputs) {
+      const content = await output.text();
+      if (output.path.endsWith(".css")) {
+        cssText += content;
+      } else if (output.path.endsWith(".js")) {
+        jsText += content;
+      }
+    }
+    if (!cssText && existsSync(join(webDir, "src/styles.css"))) {
+      cssText = readFileSync(join(webDir, "src/styles.css"), "utf8");
+    }
+    return { jsText, cssText };
+  }
+
+  throw new Error(
+    `Standalone Web Studio runtime not found at '${prebuiltJs}'. Run 'bun run build' first.`,
+  );
+}
+
 export async function buildSingleFileHtml(
   outHtmlPath: string,
   workspaces: readonly StaticWorkspaceSpec[],
   options: { readonly defaultWorkspaceId?: string; readonly title?: string } = {},
 ): Promise<{ readonly bytes: number }> {
-  const webDir = resolveWebAppDir();
-  const entry = join(webDir, "src/main.tsx");
-  if (!existsSync(entry)) {
-    throw new Error(`Web studio entry not found at '${entry}'.`);
-  }
-
-  const buildResult = await Bun.build({
-    entrypoints: [entry],
-    target: "browser",
-    format: "iife",
-    splitting: false,
-    minify: true,
-    define: {
-      "import.meta.hot": "undefined",
-      "import.meta.url": '""',
-      "process.env.NODE_ENV": '"production"',
-    },
-  });
-
-  if (!buildResult.success) {
-    const msgs = buildResult.logs.map((l) => l.message).join("\n");
-    throw new Error(`Failed to bundle single-file studio HTML:\n${msgs}`);
-  }
-
-  let jsText = "";
-  let cssText = "";
-  for (const output of buildResult.outputs) {
-    const content = await output.text();
-    if (output.path.endsWith(".css")) {
-      cssText += content;
-    } else if (output.path.endsWith(".js")) {
-      jsText += content;
-    }
-  }
-  if (!cssText && existsSync(join(webDir, "src/styles.css"))) {
-    cssText = readFileSync(join(webDir, "src/styles.css"), "utf8");
-  }
+  const { jsText, cssText } = await loadStandaloneRuntimeAssets();
 
   const defaultWorkspaceId =
     options.defaultWorkspaceId ?? workspaces[0]?.id ?? "default";

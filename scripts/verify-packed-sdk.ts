@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -40,15 +41,150 @@ function linkExternalDep(
   }
 }
 
-function main(): void {
+async function verifyNodeCliPackage(
+  cliBinPath: string,
+  tmpRoot: string,
+): Promise<{ readonly goElements: number; readonly svgBytes: number; readonly htmlBytes: number }> {
+  // Create a minimal multi-package Go fixture so we smoke-test Go extraction + SVG + HTML + live Node HTTP server
+  const goDir = join(tmpRoot, "go-smoke");
+  mkdirSync(join(goDir, "cmd/api"), { recursive: true });
+  mkdirSync(join(goDir, "internal/store"), { recursive: true });
+  writeFileSync(join(goDir, "go.mod"), "module example.com/smoke\n\ngo 1.22\n", "utf8");
+  writeFileSync(
+    join(goDir, "cmd/api/main.go"),
+    `package main\nimport "example.com/smoke/internal/store"\nfunc main() { _ = store.Open }\n`,
+    "utf8",
+  );
+  writeFileSync(
+    join(goDir, "internal/store/db.go"),
+    `package store\nfunc Open() {}\n`,
+    "utf8",
+  );
+
+  // 1. dump-json under pure `node`
+  const dumpRaw = execFileSync("node", [cliBinPath, "dump-json", goDir], {
+    cwd: tmpRoot,
+    encoding: "utf8",
+  });
+  const goModel = JSON.parse(dumpRaw) as {
+    elements: Record<string, unknown>;
+    relations: unknown[];
+  };
+  const goElements = Object.keys(goModel.elements).length;
+  if (goElements < 3 || goModel.relations.length < 1) {
+    throw new Error(
+      `Node CLI Go extraction failed: elements=${goElements}, relations=${goModel.relations.length}`,
+    );
+  }
+
+  // 2. export SVG under pure `node`
+  const svgOut = join(tmpRoot, "smoke.svg");
+  execFileSync("node", [cliBinPath, "export", goDir, "--out", svgOut], {
+    cwd: tmpRoot,
+    encoding: "utf8",
+  });
+  const svg = readFileSync(svgOut, "utf8");
+  if (!svg.startsWith("<svg ")) {
+    throw new Error("Node CLI export did not produce valid SVG");
+  }
+
+  // 3. build --single-file standalone HTML under pure `node` (zero Bun dependency!)
+  const htmlOut = join(tmpRoot, "smoke.html");
+  execFileSync(
+    "node",
+    [cliBinPath, "build", goDir, "--single-file", "--out", htmlOut],
+    {
+      cwd: tmpRoot,
+      encoding: "utf8",
+    },
+  );
+  const html = readFileSync(htmlOut, "utf8");
+  if (
+    !html.includes("window.__UNFURL_STATIC_BUNDLE__=") ||
+    html.includes('<script type="module" src=')
+  ) {
+    throw new Error("Node CLI single-file build did not produce offline HTML");
+  }
+
+  // 4. Live HTTP + WebSocket server under pure `node` on ephemeral port 0
+  const child = spawn("node", [cliBinPath, goDir, "--port", "0"], {
+    cwd: tmpRoot,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    const port = await new Promise<number>((resolvePort, rejectPort) => {
+      let stdoutBuf = "";
+      let stderrBuf = "";
+      const timer = setTimeout(() => {
+        rejectPort(
+          new Error(
+            `Node CLI studio server did not become ready within 8s.\nstdout=${stdoutBuf}\nstderr=${stderrBuf}`,
+          ),
+        );
+      }, 8000);
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdoutBuf += chunk.toString("utf8");
+        const m = stdoutBuf.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+        if (m?.[1]) {
+          clearTimeout(timer);
+          resolvePort(Number.parseInt(m[1], 10));
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        stderrBuf += chunk.toString("utf8");
+      });
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        rejectPort(
+          new Error(
+            `Node CLI studio server exited prematurely (${code}).\nstderr=${stderrBuf}`,
+          ),
+        );
+      });
+    });
+
+    const modelRes = await fetch(`http://127.0.0.1:${port}/api/model`);
+    if (!modelRes.ok) {
+      throw new Error(`/api/model returned HTTP ${modelRes.status}`);
+    }
+    const modelJson = (await modelRes.json()) as {
+      model?: { elements?: Record<string, unknown> };
+    };
+    if (!modelJson.model?.elements) {
+      throw new Error("/api/model payload missing model.elements");
+    }
+
+    const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
+    if (!htmlRes.ok) {
+      throw new Error(`/ returned HTTP ${htmlRes.status}`);
+    }
+    const studioHtml = await htmlRes.text();
+    if (!studioHtml.includes('<div id="root">')) {
+      throw new Error("Node CLI studio index.html missing #root container");
+    }
+  } finally {
+    child.kill("SIGTERM");
+  }
+
+  return {
+    goElements,
+    svgBytes: Buffer.byteLength(svg, "utf8"),
+    htmlBytes: Buffer.byteLength(html, "utf8"),
+  };
+}
+
+async function main(): Promise<void> {
   const { version } = verifyWorkspaceVersions(REPO_ROOT);
   const sdkTgz = join(DIST_PACKAGES, `zzqdeco-unfurl-${version}.tgz`);
   const loaderTgz = join(
     DIST_PACKAGES,
     `zzqdeco-unfurl-c4-loader-${version}.tgz`,
   );
+  const cliTgz = join(DIST_PACKAGES, `zzqdeco-unfurl-cli-${version}.tgz`);
 
-  if (!existsSync(sdkTgz) || !existsSync(loaderTgz)) {
+  if (!existsSync(sdkTgz) || !existsSync(loaderTgz) || !existsSync(cliTgz)) {
     throw new Error(
       `Packed tarballs not found in '${DIST_PACKAGES}'. Run 'bun run build:packages' first.`,
     );
@@ -79,6 +215,7 @@ function main(): void {
     const tmpNodeModules = join(tmpRoot, "node_modules");
     const externalSearchRoots = [
       join(REPO_ROOT, "node_modules"),
+      join(REPO_ROOT, "apps/cli/node_modules"),
       join(REPO_ROOT, "packages/c4-loader/node_modules"),
       join(REPO_ROOT, "packages/layout/node_modules"),
       join(REPO_ROOT, "packages/renderer/node_modules"),
@@ -86,9 +223,10 @@ function main(): void {
 
     extractTarball(sdkTgz, join(tmpNodeModules, "@zzqdeco/unfurl"));
     extractTarball(loaderTgz, join(tmpNodeModules, "@zzqdeco/unfurl-c4-loader"));
+    extractTarball(cliTgz, join(tmpNodeModules, "@zzqdeco/unfurl-cli"));
 
     // Link ONLY external public third-party deps (strictly NO @unfurl/* workspace symlinks!)
-    for (const dep of ["elkjs", "rbush", "likec4", "@types/node"]) {
+    for (const dep of ["elkjs", "rbush", "likec4", "chokidar", "@types/node"]) {
       linkExternalDep(externalSearchRoots, tmpNodeModules, dep);
     }
     if (existsSync(join(tmpNodeModules, "@unfurl"))) {
@@ -111,21 +249,23 @@ function main(): void {
 
     const consumerCode = `import {
   mountUnfurl,
+  toCssVariables,
   UnfurlSession,
   type ArchModel,
   type KeyboardScope,
 } from "@zzqdeco/unfurl";
-import { projectFrontier, SceneAnimator } from "@zzqdeco/unfurl/core";
+import { computeMinimapLayout, projectFrontier, SceneAnimator } from "@zzqdeco/unfurl/core";
 import { CompoundIncrementalLayouter, computeFitCamera } from "@zzqdeco/unfurl/layout";
 import { loadArchModelFromSource } from "@zzqdeco/unfurl-c4-loader";
 
-// Type-level check of mountUnfurl signature with scoped keyboard options
+// Type-level check of mountUnfurl signature with scoped keyboard & minimap options
 const _checkMountType: (canvas: HTMLCanvasElement, model: ArchModel) => UnfurlSession = (
   canvas,
   model,
 ) => {
   const scope: KeyboardScope = "element";
-  return mountUnfurl(canvas, { model, keyboardScope: scope, syncUrlHash: false });
+  void toCssVariables("dark");
+  return mountUnfurl(canvas, { model, keyboardScope: scope, syncUrlHash: false, minimap: true });
 };
 void _checkMountType;
 
@@ -174,6 +314,8 @@ const frame = animator.buildFrame(1200, 800, {
   selectedNodeId: null,
   selectedEdgeId: null,
 });
+const mm = computeMinimapLayout(frame.displayList.worldBounds, cam, 1200, 800);
+if (!mm) throw new Error("Expected minimap layout on 1200x800 viewport");
 
 const session = new UnfurlSession({ syncUrlHash: false, keyboardScope: "element" });
 await session.loadModel(model);
@@ -252,16 +394,29 @@ process.exit(0);
       stdio: "inherit",
     });
 
-    // 3. Execute consumer end-to-end against extracted .tgz packages
+    // 3. Execute SDK consumer end-to-end against extracted .tgz packages
     const runtimeOut = execFileSync("bun", ["run", "consumer.ts"], {
       cwd: tmpRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "inherit"],
     }).trim();
-    console.log(runtimeOut);
+
+    // 4. Execute packed `@zzqdeco/unfurl-cli` strictly under native Node.js (`node`)
+    const cliBin = join(tmpNodeModules, "@zzqdeco/unfurl-cli/dist/index.js");
+    const cliSmoke = await verifyNodeCliPackage(cliBin, tmpRoot);
+
+    console.log(
+      JSON.stringify({
+        sdk: JSON.parse(runtimeOut),
+        nodeCli: cliSmoke,
+      }),
+    );
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 }
 
-main();
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

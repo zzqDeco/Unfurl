@@ -2,6 +2,7 @@ import type {
   CameraState,
   DisplayEdgeItem,
   DisplayList,
+  DisplayMinimapNode,
   DisplayNodeAction,
   DisplayNodeItem,
   Fqn,
@@ -237,6 +238,7 @@ export class SceneAnimator {
     Map<string, ResolvedEdgeLabel>
   >();
   private labelLayoutCount = 0;
+  private cachedWorldBounds: Rect = { x: 0, y: 0, width: 0, height: 0 };
 
   constructor() {
     // Lazily rebuild world RBush on demand if pick() is invoked mid-animation while hitMapDirty
@@ -258,6 +260,10 @@ export class SceneAnimator {
 
   getLabelLayoutCount(): number {
     return this.labelLayoutCount;
+  }
+
+  getWorldBounds(): Rect {
+    return this.cachedWorldBounds;
   }
 
   getCamera(): CameraState {
@@ -842,9 +848,16 @@ export class SceneAnimator {
       height: viewportHeight / camera.zoom + 240,
     };
 
-    // 1. Frustum-cull pre-sorted nodes with ZERO per-frame sorting or localeCompare
+    // 1. Frustum-cull pre-sorted nodes with ZERO per-frame sorting or localeCompare,
+    //    while simultaneously gathering full-scene worldBounds & lightweight minimap silhouettes
     this.ensureDrawOrder();
     const allNodes: DisplayNodeItem[] = [];
+    const minimapNodes: DisplayMinimapNode[] = [];
+    let minWorldX = Number.POSITIVE_INFINITY;
+    let minWorldY = Number.POSITIVE_INFINITY;
+    let maxWorldX = Number.NEGATIVE_INFINITY;
+    let maxWorldY = Number.NEGATIVE_INFINITY;
+
     for (let i = 0; i < this.orderedDrawNodes.length; i++) {
       const anim = this.orderedDrawNodes[i]!;
       const rect: Rect = {
@@ -853,6 +866,25 @@ export class SceneAnimator {
         width: Math.max(1, anim.w.pos),
         height: Math.max(1, anim.h.pos),
       };
+      const isSelected = interaction.selectedNodeId === anim.id;
+
+      if (!anim.isExiting && anim.opacity.pos >= 0.1) {
+        if (rect.x < minWorldX) minWorldX = rect.x;
+        if (rect.y < minWorldY) minWorldY = rect.y;
+        if (rect.x + rect.width > maxWorldX) maxWorldX = rect.x + rect.width;
+        if (rect.y + rect.height > maxWorldY) maxWorldY = rect.y + rect.height;
+        minimapNodes.push({
+          id: anim.id,
+          mode: anim.layoutNode.mode,
+          rect,
+          color: anim.layoutNode.frontier.element.style.color,
+          isSelected,
+          isSpotlighted: anim.layoutNode.frontier.isSpotlighted,
+          traceRole: anim.layoutNode.frontier.traceRole,
+          diffStatus: anim.layoutNode.frontier.diffStatus,
+        });
+      }
+
       if (!rectsIntersect(rect, worldViewport)) continue;
       allNodes.push({
         id: anim.id,
@@ -865,12 +897,23 @@ export class SceneAnimator {
         morphProgress: Math.min(1, Math.max(0, anim.morph.pos)),
         isSpotlighted: anim.layoutNode.frontier.isSpotlighted,
         isHovered: interaction.hoveredNodeId === anim.id,
-        isSelected: interaction.selectedNodeId === anim.id,
+        isSelected,
         isExiting: anim.isExiting,
         frontier: anim.layoutNode.frontier,
         actions: anim.isExiting ? [] : buildNodeActions(anim.layoutNode, rect),
       });
     }
+
+    const worldBounds: Rect =
+      Number.isFinite(minWorldX) && Number.isFinite(maxWorldX)
+        ? {
+            x: minWorldX,
+            y: minWorldY,
+            width: maxWorldX - minWorldX,
+            height: maxWorldY - minWorldY,
+          }
+        : { x: 0, y: 0, width: 0, height: 0 };
+    this.cachedWorldBounds = worldBounds;
 
     // 2. Frustum-cull edges using pre-computed single-pass framePoints & frameBounds
     const restingLabels = this.getRestingLabels(lod, camera.zoom >= 0.18);
@@ -1027,6 +1070,8 @@ export class SceneAnimator {
         viewportHeight,
         nodes: allNodes,
         edges: finalEdges,
+        worldBounds,
+        minimapNodes,
       },
       hitMap: this.hitMap,
     };

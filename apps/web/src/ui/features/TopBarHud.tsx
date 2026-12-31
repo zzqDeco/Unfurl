@@ -18,6 +18,7 @@ import {
   FlowTbIcon,
   HelpIcon,
   LayersIcon,
+  MinimapIcon,
   MoonIcon,
   RedoIcon,
   RouteIcon,
@@ -41,6 +42,7 @@ export function TopBarHud({ snapshot, store }: TopBarHudProps) {
     diffOverlay,
     state,
     theme,
+    minimapVisible,
     canUndo,
     canRedo,
     viewsOpen,
@@ -311,6 +313,23 @@ export function TopBarHud({ snapshot, store }: TopBarHudProps) {
           onClick={() => store.fitView()}
         >
           <FitIcon />
+        </HudButton>
+
+        <HudButton
+          blurOnClick
+          iconOnly
+          variant={minimapVisible ? "subtle" : "default"}
+          data-testid="minimap-toggle"
+          aria-label="Toggle Minimap"
+          aria-pressed={minimapVisible}
+          title={
+            minimapVisible
+              ? "Hide Minimap Radar (M / ⇧M)"
+              : "Show Minimap Radar (M / ⇧M)"
+          }
+          onClick={() => store.toggleMinimap()}
+        >
+          <MinimapIcon />
         </HudButton>
 
         {hasExpansionOrSpot && (

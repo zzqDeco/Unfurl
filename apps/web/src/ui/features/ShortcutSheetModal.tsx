@@ -25,6 +25,7 @@ const SHORTCUT_GROUPS: ReadonlyArray<{
       { keys: ["Space", "Drag"], label: "Temporary hand tool pan" },
       { keys: ["+", "-", "0"], label: "Zoom in / out / reset 100%" },
       { keys: ["F"], label: "Fit diagram to screen" },
+      { keys: ["M", "⇧M"], label: "Toggle Minimap radar (click/drag to pan)" },
     ],
   },
   {

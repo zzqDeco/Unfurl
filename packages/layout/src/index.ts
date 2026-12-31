@@ -14,6 +14,7 @@ export {
   type CompactLayoutNodeInput,
   type CompactLayoutNodeOutput,
   type CompactLayoutOutput,
+  type CompactPrevEdgeGeometry,
   type CompactPrevNodeGeometry,
 } from "./compact-protocol.ts";
 
