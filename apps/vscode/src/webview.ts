@@ -1,4 +1,8 @@
-import { mountUnfurl } from "@unfurl/sdk";
+import {
+  mountUnfurl,
+  toCssVariables,
+  type CanvasThemeMode,
+} from "@unfurl/sdk";
 import type {
   HostToWebviewMessage,
   WebviewToHostMessage,
@@ -14,8 +18,24 @@ const vscodeApi = acquireVsCodeApi();
 const canvas = document.getElementById("canvas") as HTMLCanvasElement;
 const statusEl = document.getElementById("status") as HTMLSpanElement;
 
+let appliedTheme: CanvasThemeMode | null = null;
+function applyThemeTokens(mode: CanvasThemeMode): void {
+  if (appliedTheme === mode) return;
+  appliedTheme = mode;
+  const root = document.documentElement;
+  root.dataset["theme"] = mode;
+  const vars = toCssVariables(mode);
+  for (const [prop, val] of Object.entries(vars)) {
+    root.style.setProperty(prop, val);
+  }
+}
+
+const initialTheme: CanvasThemeMode =
+  document.documentElement.dataset["theme"] === "light" ? "light" : "dark";
+applyThemeTokens(initialTheme);
+
 const session = mountUnfurl(canvas, {
-  theme: "dark",
+  theme: initialTheme,
   keyboardScope: "window",
   syncUrlHash: false,
   onJumpToSource: (location, targetId) => {
@@ -34,6 +54,7 @@ const session = mountUnfurl(canvas, {
     }
   },
   onChange: (snap) => {
+    applyThemeTokens(snap.theme);
     const count = snap.frontier?.orderedNodeIds.length ?? 0;
     const sel = snap.selectedNodeId
       ? snap.model?.elements[snap.selectedNodeId]?.title ?? snap.selectedNodeId
@@ -64,9 +85,11 @@ window.addEventListener("message", (event: MessageEvent<HostToWebviewMessage>) =
   const msg = event.data;
   if (!msg || typeof msg !== "object") return;
   if (msg.type === "model:load") {
+    applyThemeTokens(msg.theme);
     session.setTheme(msg.theme);
     void session.loadModel(msg.model);
   } else if (msg.type === "theme:change") {
+    applyThemeTokens(msg.theme);
     session.setTheme(msg.theme);
   } else if (msg.type === "node:reveal") {
     void session.revealAndFocusNode(msg.nodeId);

@@ -271,22 +271,23 @@ class UnfurlPanelManager {
       vscode.Uri.joinPath(this.context.extensionUri, "dist", "webview.js"),
     );
     const nonce = makeNonce();
+    const initialTheme = resolveTheme();
     return `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="${initialTheme}">
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Unfurl Architecture Canvas</title>
   <style>
-    html, body, #app { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
-    #app { position: relative; background: #111214; color: #f3f4f6; }
+    html, body, #app { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: var(--uf-font-sans, -apple-system, BlinkMacSystemFont, "Inter", sans-serif); }
+    #app { position: relative; background: var(--uf-bg-canvas); color: var(--uf-text-primary); }
     #canvas { display: block; width: 100%; height: 100%; }
     .bar { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
-    .group { pointer-events: auto; display: inline-flex; gap: 6px; padding: 4px 8px; border-radius: 8px; background: rgba(24,26,31,0.88); border: 1px solid rgba(255,255,255,0.12); align-items: center; }
-    button { border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.06); color: inherit; border-radius: 6px; padding: 3px 8px; font-size: 11.5px; cursor: pointer; }
-    button:hover { background: rgba(255,255,255,0.14); }
-    #status { font-size: 11px; opacity: 0.78; font-family: ui-monospace, Menlo, monospace; }
+    .group { pointer-events: auto; display: inline-flex; gap: 6px; padding: 4px 8px; border-radius: var(--uf-radius-md, 8px); background: var(--uf-bg-hud-glass); border: 1px solid var(--uf-border-subtle); box-shadow: var(--uf-shadow-hud); backdrop-filter: blur(12px); align-items: center; }
+    button { border: 1px solid var(--uf-border-subtle); background: var(--uf-bg-hover); color: var(--uf-text-primary); border-radius: var(--uf-radius-sm, 6px); padding: 3px 8px; font-size: 11.5px; cursor: pointer; transition: background var(--uf-ease-out, 120ms ease); }
+    button:hover { background: var(--uf-bg-active); }
+    #status { font-size: 11px; color: var(--uf-text-secondary); font-family: var(--uf-font-mono, ui-monospace, Menlo, monospace); }
   </style>
 </head>
 <body>

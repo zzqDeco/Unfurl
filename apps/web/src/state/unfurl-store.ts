@@ -20,7 +20,11 @@ import type {
   SvgExportOptions,
   UnfurlCanvasController,
 } from "@unfurl/renderer";
-import { mountUnfurl, UnfurlSession } from "@unfurl/sdk";
+import {
+  mountUnfurl,
+  UnfurlSession,
+  type ShortcutHostAction,
+} from "@unfurl/sdk";
 
 export interface StaticWorkspaceEntry {
   readonly id: string;
@@ -46,6 +50,7 @@ export interface UnfurlSnapshot {
   readonly selectedEdgeAnchor: Point | null;
   readonly inspectorVisible: boolean;
   readonly viewsOpen: boolean;
+  readonly wsMenuOpen: boolean;
   readonly helpOpen: boolean;
   readonly exportOpen: boolean;
   readonly pathTraceOpen: boolean;
@@ -115,6 +120,7 @@ export class UnfurlStore {
 
   private inspectorVisible = true;
   private viewsOpen = false;
+  private wsMenuOpen = false;
   private helpOpen = false;
   private cmdKOpen = false;
   private exportOpen = false;
@@ -127,12 +133,45 @@ export class UnfurlStore {
     this.session = new UnfurlSession({
       syncUrlHash: true,
       keyboardScope: "window",
-      shortcuts: false, // Studio HUD modals coordinate keyboard dispatch in App.tsx
+      shortcuts: true,
       worker: createViteLayoutWorker,
+      isShortcutBlocked: () =>
+        this.cmdKOpen ||
+        this.helpOpen ||
+        this.viewsOpen ||
+        this.wsMenuOpen ||
+        this.exportOpen ||
+        this.pathTraceOpen,
+      onShortcutAction: (action) => this.handleShortcutAction(action),
     });
     this.snapshot = this.makeSnapshot();
     this.session.subscribe(() => this.emit());
     this.exposeTestApi();
+  }
+
+  private handleShortcutAction(action: ShortcutHostAction): void {
+    switch (action) {
+      case "search":
+        this.setCmdKOpen(!this.cmdKOpen);
+        break;
+      case "views":
+        this.setViewsOpen(!this.viewsOpen);
+        break;
+      case "help":
+        this.setHelpOpen(!this.helpOpen);
+        break;
+      case "toggle-inspector":
+        this.setInspectorVisible(!this.inspectorVisible);
+        break;
+      case "export":
+        this.setExportOpen(!this.exportOpen);
+        break;
+      case "path-trace":
+        this.setPathTraceOpen(!this.pathTraceOpen);
+        break;
+      case "jump-source":
+        break;
+    }
   }
 
   private makeSnapshot(): UnfurlSnapshot {
@@ -148,6 +187,7 @@ export class UnfurlStore {
       selectedEdgeAnchor: s.selectedEdgeAnchor,
       inspectorVisible: this.inspectorVisible,
       viewsOpen: this.viewsOpen,
+      wsMenuOpen: this.wsMenuOpen,
       helpOpen: this.helpOpen,
       exportOpen: this.exportOpen,
       pathTraceOpen: this.pathTraceOpen,
@@ -178,6 +218,13 @@ export class UnfurlStore {
   };
 
   readonly getSnapshot = (): UnfurlSnapshot => this.snapshot;
+
+  attachCanvas(canvas: HTMLCanvasElement): () => void {
+    this.session.attachCanvas(canvas);
+    return () => {
+      this.session.detachCanvas();
+    };
+  }
 
   attachController(controller: UnfurlCanvasController | null): void {
     this.session.attachController(controller);
@@ -211,10 +258,7 @@ export class UnfurlStore {
     const target = this.staticWorkspaces.find((w) => w.id === workspaceId);
     if (!target) return;
     this.activeWorkspaceId = target.id;
-    this.viewsOpen = false;
-    this.cmdKOpen = false;
-    this.exportOpen = false;
-    this.pathTraceOpen = false;
+    this.closeAllModals();
     if (typeof window !== "undefined" && window.location.protocol !== "file:") {
       const url = new URL(window.location.href);
       url.searchParams.set("ws", target.id);
@@ -391,6 +435,7 @@ export class UnfurlStore {
   private closeAllModals(): void {
     this.cmdKOpen = false;
     this.viewsOpen = false;
+    this.wsMenuOpen = false;
     this.helpOpen = false;
     this.exportOpen = false;
     this.pathTraceOpen = false;
@@ -405,6 +450,12 @@ export class UnfurlStore {
   setViewsOpen(open: boolean): void {
     if (open) this.closeAllModals();
     this.viewsOpen = open;
+    this.emit();
+  }
+
+  setWsMenuOpen(open: boolean): void {
+    if (open) this.closeAllModals();
+    this.wsMenuOpen = open;
     this.emit();
   }
 

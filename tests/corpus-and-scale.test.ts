@@ -28,7 +28,7 @@ import {
   MAX_HASH_CHARS,
   parseHashToUnfurlState,
   serializeUnfurlStateToHash,
-} from "../apps/web/src/state/url-sync.ts";
+} from "../packages/sdk/src/url-sync.ts";
 
 const MODULAR_FIXTURE_DIR = join(
   import.meta.dir,

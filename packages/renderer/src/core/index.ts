@@ -41,8 +41,18 @@ export {
   type SvgExportOptions,
 } from "./svg-exporter.ts";
 export {
+  formatDiffSummaryBadge,
   getCanvasPalette,
+  resolveSemanticStroke,
+  toCssVariables,
+  UNFURL_FONTS,
+  UNFURL_RADII,
+  UNFURL_SPRINGS,
+  UNFURL_TRANSITIONS,
+  UNFURL_Z_INDEX,
   type CanvasPalette,
   type CanvasThemeMode,
+  type FormattedDiffSummary,
+  type ResolvedSemanticStroke,
   type SemanticTone,
-} from "./theme.ts";
+} from "./design-tokens.ts";

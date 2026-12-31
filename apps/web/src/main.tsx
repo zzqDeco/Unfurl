@@ -1,8 +1,15 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { toCssVariables } from "@unfurl/renderer";
 import "./styles.css";
-import { App } from "./ui/App.tsx";
-import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
+import { App } from "./ui/features/App.tsx";
+import { ErrorBoundary } from "./ui/features/ErrorBoundary.tsx";
+
+// Synchronously seed canonical headless design tokens before first paint
+const initialTokens = toCssVariables("dark");
+for (const [prop, val] of Object.entries(initialTokens)) {
+  document.documentElement.style.setProperty(prop, val);
+}
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {

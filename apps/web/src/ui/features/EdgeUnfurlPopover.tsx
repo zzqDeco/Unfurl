@@ -1,5 +1,6 @@
-import type { UnfurlSnapshot, UnfurlStore } from "../state/unfurl-store.ts";
-import { CloseIcon } from "./Icons.tsx";
+import type { UnfurlSnapshot, UnfurlStore } from "../../state/unfurl-store.ts";
+import { HudButton, HudSurface } from "../primitives/HudPrimitives.tsx";
+import { CloseIcon } from "../primitives/Icons.tsx";
 
 interface EdgeUnfurlPopoverProps {
   readonly snapshot: UnfurlSnapshot;
@@ -29,13 +30,13 @@ export function EdgeUnfurlPopover({ snapshot, store }: EdgeUnfurlPopoverProps) {
   );
 
   return (
-    <div
-      className="hud-surface edge-popover"
+    <HudSurface
+      className="edge-popover"
       data-testid="edge-unfurl-popover"
       style={{ left, top }}
     >
       <div className="popover-header">
-        <div style={{ minWidth: 0 }}>
+        <div className="truncate-col">
           <div className="popover-title">
             {srcTitle} → {dstTitle}
           </div>
@@ -43,25 +44,23 @@ export function EdgeUnfurlPopover({ snapshot, store }: EdgeUnfurlPopoverProps) {
             {edge.count} {edge.count === 1 ? "connection" : "connections"}
           </div>
         </div>
-        <button
-          type="button"
-          className="hud-btn hud-btn-icon"
+        <HudButton
+          iconOnly
           aria-label="Close edge popover"
           onClick={() => store.selectEdge(null, null)}
         >
           <CloseIcon />
-        </button>
+        </HudButton>
       </div>
 
       {canUnfurlDeeper && (
-        <button
-          type="button"
-          className="hud-btn hud-btn-primary"
+        <HudButton
+          variant="primary"
           data-testid="unfurl-all-endpoints-btn"
           onClick={() => void store.unfurlEdgeEndpoints(edge.id)}
         >
           Unfurl Endpoints ({edge.count})
-        </button>
+        </HudButton>
       )}
 
       <div className="edge-popover-list">
@@ -71,7 +70,10 @@ export function EdgeUnfurlPopover({ snapshot, store }: EdgeUnfurlPopoverProps) {
           return (
             <div key={rel.id} className="edge-atomic-row">
               <div className="edge-atomic-meta">
-                <span className="edge-atomic-path" title={`${rel.source} → ${rel.target}`}>
+                <span
+                  className="edge-atomic-path"
+                  title={`${rel.source} → ${rel.target}`}
+                >
                   {rel.source} → {rel.target}
                 </span>
                 <span className="edge-atomic-label">
@@ -80,18 +82,17 @@ export function EdgeUnfurlPopover({ snapshot, store }: EdgeUnfurlPopoverProps) {
                 </span>
               </div>
               {isHiddenEndpoint && (
-                <button
-                  type="button"
-                  className="hud-btn hud-btn-subtle"
+                <HudButton
+                  variant="subtle"
                   onClick={() => void store.unfurlEdgeEndpoints(edge.id, rel.id)}
                 >
                   Unfurl
-                </button>
+                </HudButton>
               )}
             </div>
           );
         })}
       </div>
-    </div>
+    </HudSurface>
   );
 }

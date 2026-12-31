@@ -1,5 +1,10 @@
-import type { UnfurlSnapshot, UnfurlStore } from "../state/unfurl-store.ts";
-import { CloseIcon, RadarIcon, RouteIcon } from "./Icons.tsx";
+import type { UnfurlSnapshot, UnfurlStore } from "../../state/unfurl-store.ts";
+import {
+  HudButton,
+  HudDivider,
+  HudSurface,
+} from "../primitives/HudPrimitives.tsx";
+import { CloseIcon, RadarIcon, RouteIcon } from "../primitives/Icons.tsx";
 
 interface TraceStatusBarProps {
   readonly snapshot: UnfurlSnapshot;
@@ -14,19 +19,18 @@ export function TraceStatusBar({ snapshot, store }: TraceStatusBarProps) {
   if (trace.kind === "spotlight") {
     const title = model.elements[trace.nodeId]?.title ?? trace.nodeId;
     return (
-      <div className="hud-surface trace-status-bar" data-testid="trace-status-bar">
+      <HudSurface className="trace-status-bar" data-testid="trace-status-bar">
         <span className="trace-pill-label">Spotlight · 1-Hop</span>
         <span className="trace-pill-value">{title}</span>
-        <button
-          type="button"
-          className="hud-btn hud-btn-icon"
+        <HudButton
+          iconOnly
           aria-label="Clear trace"
           title="Clear (Esc)"
           onClick={() => void store.clearTrace()}
         >
           <CloseIcon size={12} />
-        </button>
-      </div>
+        </HudButton>
+      </HudSurface>
     );
   }
 
@@ -40,74 +44,69 @@ export function TraceStatusBar({ snapshot, store }: TraceStatusBarProps) {
           : "↔ Both";
 
     return (
-      <div className="hud-surface trace-status-bar" data-testid="trace-status-bar">
+      <HudSurface className="trace-status-bar" data-testid="trace-status-bar">
         <RadarIcon size={13} />
         <span className="trace-pill-label">Blast Radius</span>
         <strong className="trace-pill-value">{title}</strong>
-        <span className="hud-divider" />
-        <button
-          type="button"
-          className="hud-btn hud-btn-subtle"
+        <HudDivider />
+        <HudButton
+          variant="subtle"
           data-testid="trace-direction-btn"
           title="Cycle direction (A)"
           onClick={() => void store.cycleBlastRadius(trace.nodeId)}
         >
           {dirLabel}
-        </button>
+        </HudButton>
         <div className="hop-stepper">
-          <button
-            type="button"
-            className="hud-btn hud-btn-icon"
+          <HudButton
+            iconOnly
             aria-label="Decrease hops"
             disabled={trace.maxHops <= 1}
             onClick={() => void store.setBlastMaxHops(trace.maxHops - 1)}
           >
             −
-          </button>
+          </HudButton>
           <span className="hop-count" data-testid="trace-hops-value">
             {trace.maxHops} {trace.maxHops === 1 ? "hop" : "hops"}
           </span>
-          <button
-            type="button"
-            className="hud-btn hud-btn-icon"
+          <HudButton
+            iconOnly
             aria-label="Increase hops"
             disabled={trace.maxHops >= 8}
             onClick={() => void store.setBlastMaxHops(trace.maxHops + 1)}
           >
             +
-          </button>
+          </HudButton>
         </div>
-        <button
-          type="button"
-          className="hud-btn hud-btn-icon"
+        <HudButton
+          iconOnly
           aria-label="Clear trace"
           title="Clear (Esc)"
           onClick={() => void store.clearTrace()}
         >
           <CloseIcon size={12} />
-        </button>
-      </div>
+        </HudButton>
+      </HudSurface>
     );
   }
 
   const fromTitle = model.elements[trace.fromId]?.title ?? trace.fromId;
   const toTitle = model.elements[trace.toId]?.title ?? trace.toId;
   return (
-    <div className="hud-surface trace-status-bar" data-testid="trace-status-bar">
+    <HudSurface className="trace-status-bar" data-testid="trace-status-bar">
       <RouteIcon size={13} />
       <span className="trace-pill-label">Path Unfurl</span>
       <strong className="trace-pill-value">
         {fromTitle} ⇝ {toTitle}
       </strong>
-      <button
-        type="button"
-        className="hud-btn hud-btn-icon"
+      <HudButton
+        iconOnly
         aria-label="Clear trace"
         title="Clear (Esc)"
         onClick={() => void store.clearTrace()}
       >
         <CloseIcon size={12} />
-      </button>
-    </div>
+      </HudButton>
+    </HudSurface>
   );
 }

@@ -1,4 +1,11 @@
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import {
+  Component,
+  type CSSProperties,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
+import { toCssVariables } from "@unfurl/renderer";
+import { HudButton, HudSurface } from "../primitives/HudPrimitives.tsx";
 
 interface ErrorBoundaryProps {
   readonly children: ReactNode;
@@ -36,18 +43,21 @@ export class ErrorBoundary extends Component<
   override render(): ReactNode {
     if (this.state.error) {
       return (
-        <div className="unfurl-shell" data-theme="dark">
-          <div className="hud-surface status-banner" role="alert">
+        <div
+          className="unfurl-shell"
+          data-theme="dark"
+          style={toCssVariables("dark") as CSSProperties}
+        >
+          <HudSurface className="status-banner" role="alert">
             <span>Canvas error: {this.state.error.message}</span>
-            <button
-              type="button"
-              className="hud-btn hud-btn-primary"
-              style={{ marginLeft: 12 }}
+            <HudButton
+              variant="primary"
+              className="status-banner-action"
               onClick={this.handleReset}
             >
               Reset View
-            </button>
-          </div>
+            </HudButton>
+          </HudSurface>
         </div>
       );
     }

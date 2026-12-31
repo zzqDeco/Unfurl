@@ -1,7 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CanvasThemeMode } from "@unfurl/renderer";
-import type { UnfurlSnapshot, UnfurlStore } from "../state/unfurl-store.ts";
-import { CloseIcon, DownloadIcon } from "./Icons.tsx";
+import type { UnfurlSnapshot, UnfurlStore } from "../../state/unfurl-store.ts";
+import { HudButton } from "../primitives/HudPrimitives.tsx";
+import { CloseIcon, DownloadIcon } from "../primitives/Icons.tsx";
+import { ModalDialog } from "../primitives/ModalDialog.tsx";
+import {
+  SegmentedControl,
+  type SegmentedOption,
+} from "../primitives/SegmentedControl.tsx";
 
 interface ExportModalProps {
   readonly snapshot: UnfurlSnapshot;
@@ -59,19 +65,19 @@ export function ExportModal({ snapshot, store }: ExportModalProps) {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!exportOpen) return;
-    setStatusMsg(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        store.setExportOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [exportOpen, store]);
+    if (exportOpen) {
+      setStatusMsg(null);
+    }
+  }, [exportOpen]);
 
-  if (!exportOpen) return null;
+  const themeOptions = useMemo<readonly SegmentedOption<ExportThemeChoice>[]>(
+    () => [
+      { value: "current", label: `Current (${theme})` },
+      { value: "dark", label: "Matte Ink Dark" },
+      { value: "light", label: "Warm Paper Light" },
+    ],
+    [theme],
+  );
 
   const resolvedTheme: CanvasThemeMode =
     themeChoice === "current" ? theme : themeChoice;
@@ -125,95 +131,75 @@ export function ExportModal({ snapshot, store }: ExportModalProps) {
   const edgeCount = scene?.edges.length ?? 0;
 
   return (
-    <div
-      className="cmdk-backdrop"
-      onClick={() => store.setExportOpen(false)}
+    <ModalDialog
+      open={exportOpen}
+      onClose={() => store.setExportOpen(false)}
+      ariaLabel="Export Architecture Diagram"
+      testId="export-modal"
+      className="export-modal"
     >
-      <div
-        className="hud-surface export-modal"
-        data-testid="export-modal"
-        role="dialog"
-        aria-label="Export Architecture Diagram"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="popover-header">
-          <div>
-            <div className="popover-title">Export Current Canvas</div>
-            <div className="popover-meta">
-              {nodeCount} visible nodes · {edgeCount} edges · crisp vector &amp;
-              Retina output
-            </div>
-          </div>
-          <button
-            type="button"
-            className="hud-btn hud-btn-icon"
-            aria-label="Close export modal"
-            onClick={() => store.setExportOpen(false)}
-          >
-            <CloseIcon />
-          </button>
-        </div>
-
-        <div className="export-row">
-          <span className="export-label">Theme</span>
-          <div className="segmented-group">
-            {(["current", "dark", "light"] as const).map((choice) => (
-              <button
-                key={choice}
-                type="button"
-                className={`hud-btn ${themeChoice === choice ? "hud-btn-primary" : "hud-btn-subtle"}`}
-                onClick={() => setThemeChoice(choice)}
-              >
-                {choice === "current"
-                  ? `Current (${theme})`
-                  : choice === "dark"
-                    ? "Matte Ink Dark"
-                    : "Warm Paper Light"}
-              </button>
-            ))}
+      <div className="popover-header">
+        <div>
+          <div className="popover-title">Export Current Canvas</div>
+          <div className="popover-meta">
+            {nodeCount} visible nodes · {edgeCount} edges · crisp vector &amp;
+            Retina output
           </div>
         </div>
-
-        <div className="export-actions">
-          <button
-            type="button"
-            className="hud-btn hud-btn-primary"
-            data-testid="export-svg-btn"
-            disabled={!scene || busy}
-            onClick={handleDownloadSvg}
-          >
-            <DownloadIcon size={13} />
-            <span>Download Vector SVG</span>
-          </button>
-
-          <button
-            type="button"
-            className="hud-btn hud-btn-subtle"
-            data-testid="export-png-btn"
-            disabled={!scene || busy}
-            onClick={() => void handleDownloadPng()}
-          >
-            <DownloadIcon size={13} />
-            <span>{busy ? "Rendering 2× PNG…" : "Download 2× PNG"}</span>
-          </button>
-
-          <button
-            type="button"
-            className="hud-btn hud-btn-subtle"
-            data-testid="copy-svg-btn"
-            disabled={!scene || busy}
-            onClick={() => void handleCopySvg()}
-          >
-            <span>Copy SVG</span>
-          </button>
-        </div>
-
-        {statusMsg && (
-          <div className="export-status" data-testid="export-status">
-            {statusMsg}
-          </div>
-        )}
+        <HudButton
+          iconOnly
+          aria-label="Close export modal"
+          onClick={() => store.setExportOpen(false)}
+        >
+          <CloseIcon />
+        </HudButton>
       </div>
-    </div>
+
+      <div className="export-row">
+        <span className="export-label">Theme</span>
+        <SegmentedControl
+          value={themeChoice}
+          options={themeOptions}
+          onChange={setThemeChoice}
+        />
+      </div>
+
+      <div className="export-actions">
+        <HudButton
+          variant="primary"
+          data-testid="export-svg-btn"
+          disabled={!scene || busy}
+          onClick={handleDownloadSvg}
+        >
+          <DownloadIcon size={13} />
+          <span>Download Vector SVG</span>
+        </HudButton>
+
+        <HudButton
+          variant="subtle"
+          data-testid="export-png-btn"
+          disabled={!scene || busy}
+          onClick={() => void handleDownloadPng()}
+        >
+          <DownloadIcon size={13} />
+          <span>{busy ? "Rendering 2× PNG…" : "Download 2× PNG"}</span>
+        </HudButton>
+
+        <HudButton
+          variant="subtle"
+          data-testid="copy-svg-btn"
+          disabled={!scene || busy}
+          onClick={() => void handleCopySvg()}
+        >
+          <span>Copy SVG</span>
+        </HudButton>
+      </div>
+
+      {statusMsg && (
+        <div className="export-status" data-testid="export-status">
+          {statusMsg}
+        </div>
+      )}
+    </ModalDialog>
   );
 }
