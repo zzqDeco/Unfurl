@@ -79,6 +79,27 @@ function mapEventToPanDir(e: KeyboardEvent): SpatialDirection | null {
   return null;
 }
 
+function areHitTargetsEqual(
+  a: HitTarget | null,
+  b: HitTarget | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.type !== b.type) return false;
+  if (a.type === "edge" && b.type === "edge") {
+    return a.edgeId === b.edgeId;
+  }
+  if (a.type === "node-action" && b.type === "node-action") {
+    return a.nodeId === b.nodeId && a.action === b.action;
+  }
+  if (
+    (a.type === "node" && b.type === "node") ||
+    (a.type === "container" && b.type === "container")
+  ) {
+    return a.nodeId === b.nodeId;
+  }
+  return false;
+}
+
 export class UnfurlCanvasController {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -91,6 +112,8 @@ export class UnfurlCanvasController {
   private lastTimestamp = 0;
   private viewportWidth = 1;
   private viewportHeight = 1;
+  private canvasLeft = 0;
+  private canvasTop = 0;
   private dpr = 1;
 
   private hoveredTarget: HitTarget | null = null;
@@ -266,10 +289,22 @@ export class UnfurlCanvasController {
     };
   }
 
-  private pickAtClient(clientX: number, clientY: number): HitTarget | null {
+  private readonly syncCanvasOffset = (): void => {
     const rect = this.canvas.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+    this.canvasLeft = rect.left;
+    this.canvasTop = rect.top;
+  };
+
+  private pickAtClient(
+    clientX: number,
+    clientY: number,
+    refreshOffset = false,
+  ): HitTarget | null {
+    if (refreshOffset) {
+      this.syncCanvasOffset();
+    }
+    const sx = clientX - this.canvasLeft;
+    const sy = clientY - this.canvasTop;
     const world = this.screenToWorld(sx, sy);
     return this.animator
       .getHitMap()
@@ -335,6 +370,8 @@ export class UnfurlCanvasController {
 
   private readonly handleResize = (): void => {
     const rect = this.canvas.getBoundingClientRect();
+    this.canvasLeft = rect.left;
+    this.canvasTop = rect.top;
     this.viewportWidth = Math.max(1, Math.floor(rect.width));
     this.viewportHeight = Math.max(1, Math.floor(rect.height));
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -422,6 +459,7 @@ export class UnfurlCanvasController {
     if (e.button === 1) {
       e.preventDefault();
     }
+    this.syncCanvasOffset();
     if (this.keyboardScope === "element") {
       this.canvas.focus({ preventScroll: true });
     }
@@ -460,10 +498,8 @@ export class UnfurlCanvasController {
       return;
     }
 
-    const hit = this.pickAtClient(e.clientX, e.clientY);
-    const prevKey = this.hoveredTarget ? JSON.stringify(this.hoveredTarget) : "";
-    const nextKey = hit ? JSON.stringify(hit) : "";
-    if (prevKey !== nextKey) {
+    const hit = this.pickAtClient(e.clientX, e.clientY, false);
+    if (!areHitTargetsEqual(this.hoveredTarget, hit)) {
       this.hoveredTarget = hit;
       this.updateCursor();
       this.callbacks.onHoverChange?.(hit);
@@ -483,7 +519,7 @@ export class UnfurlCanvasController {
 
     if (this.dragMoved || wasPanOverride || this.spaceHeld) return;
 
-    const hit = this.pickAtClient(e.clientX, e.clientY);
+    const hit = this.pickAtClient(e.clientX, e.clientY, false);
     if (!hit) {
       this.callbacks.onSelectNode(null);
       this.callbacks.onSelectEdge(null, null);
@@ -502,10 +538,9 @@ export class UnfurlCanvasController {
     }
 
     if (hit.type === "edge") {
-      const rect = this.canvas.getBoundingClientRect();
       const mid = this.animator.getEdgeScreenMidpoint(hit.edgeId) ?? {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
+        x: e.clientX - this.canvasLeft,
+        y: e.clientY - this.canvasTop,
       };
       this.callbacks.onSelectNode(null);
       this.callbacks.onSelectEdge(hit.edgeId, mid);
@@ -518,7 +553,7 @@ export class UnfurlCanvasController {
 
   private readonly onDoubleClick = (e: MouseEvent): void => {
     if (this.spaceHeld) return;
-    const hit = this.pickAtClient(e.clientX, e.clientY);
+    const hit = this.pickAtClient(e.clientX, e.clientY, true);
     if (!hit) return;
     if (hit.type === "node" || hit.type === "container") {
       if (e.altKey) {
@@ -534,10 +569,10 @@ export class UnfurlCanvasController {
 
   private readonly onWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    this.syncCanvasOffset();
     const cam = this.animator.getCamera();
-    const rect = this.canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
+    const sx = e.clientX - this.canvasLeft;
+    const sy = e.clientY - this.canvasTop;
 
     // Trackpad pinch or Ctrl/Meta wheel -> cursor-centered zoom
     if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) === 0) {
@@ -583,6 +618,10 @@ export class UnfurlCanvasController {
       this.canvas.addEventListener("blur", this.onWindowBlur);
     }
     window.addEventListener("blur", this.onWindowBlur);
+    window.addEventListener("scroll", this.syncCanvasOffset, {
+      capture: true,
+      passive: true,
+    });
 
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(this.handleResize);
@@ -611,6 +650,7 @@ export class UnfurlCanvasController {
       this.canvas.removeEventListener("blur", this.onWindowBlur);
     }
     window.removeEventListener("blur", this.onWindowBlur);
+    window.removeEventListener("scroll", this.syncCanvasOffset, true);
     this.resizeObserver?.disconnect();
   }
 }

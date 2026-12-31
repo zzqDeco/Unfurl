@@ -7,7 +7,8 @@ import type {
   ElementSpec,
   Fqn,
 } from "@unfurl/contracts";
-import { getStrictAncestors } from "./hierarchy.ts";
+import { getElementDepth } from "./hierarchy.ts";
+import { compareCodeUnit } from "./model-index.ts";
 
 export interface ArchDiffResult {
   readonly mergedModel: ArchModel;
@@ -97,9 +98,9 @@ export function computeArchDiff(
   const removedIds = (Object.keys(base.elements) as Fqn[])
     .filter((id) => !head.elements[id])
     .sort((a, b) => {
-      const da = getStrictAncestors(base, a).length;
-      const db = getStrictAncestors(base, b).length;
-      return da !== db ? da - db : a.localeCompare(b);
+      const da = getElementDepth(base, a);
+      const db = getElementDepth(base, b);
+      return da !== db ? da - db : compareCodeUnit(a, b);
     });
 
   for (const id of removedIds) {
@@ -221,9 +222,9 @@ export function computeArchDiff(
   }
 
   const changedNodeIds = [...changedSet].sort((a, b) => {
-    const da = getStrictAncestors(mergedModel, a).length;
-    const db = getStrictAncestors(mergedModel, b).length;
-    return da !== db ? da - db : a.localeCompare(b);
+    const da = getElementDepth(mergedModel, a);
+    const db = getElementDepth(mergedModel, b);
+    return da !== db ? da - db : compareCodeUnit(a, b);
   });
 
   return {

@@ -6,6 +6,7 @@ import type {
   TraceSpec,
 } from "@unfurl/contracts";
 import { collectDescendantIds, getStrictAncestors } from "./hierarchy.ts";
+import { compareCodeUnit, getArchModelIndex } from "./model-index.ts";
 
 export interface AtomicTraceResult {
   readonly active: boolean;
@@ -23,30 +24,6 @@ function collectSubtreeSet(model: ArchModel, rootId: Fqn): Set<Fqn> {
     out.add(desc);
   }
   return out;
-}
-
-function buildAdjacency(model: ArchModel): {
-  readonly outgoing: Map<Fqn, AtomicRelation[]>;
-  readonly incoming: Map<Fqn, AtomicRelation[]>;
-} {
-  const outgoing = new Map<Fqn, AtomicRelation[]>();
-  const incoming = new Map<Fqn, AtomicRelation[]>();
-  for (const rel of model.relations) {
-    let outList = outgoing.get(rel.source);
-    if (!outList) {
-      outList = [];
-      outgoing.set(rel.source, outList);
-    }
-    outList.push(rel);
-
-    let inList = incoming.get(rel.target);
-    if (!inList) {
-      inList = [];
-      incoming.set(rel.target, inList);
-    }
-    inList.push(rel);
-  }
-  return { outgoing, incoming };
 }
 
 function runBoundedBfs(
@@ -125,7 +102,7 @@ export function computeAtomicTrace(
     return empty;
   }
 
-  const { outgoing, incoming } = buildAdjacency(model);
+  const { outgoing, incoming } = getArchModelIndex(model);
   const nodeRoles = new Map<Fqn, TraceRole>();
   const nodeHops = new Map<Fqn, number>();
   const relationRoles = new Map<string, TraceRole>();
@@ -294,7 +271,7 @@ export function computePathUnfurlExpansion(
   }
 
   const prioritized = [...candidateDepth.entries()]
-    .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => a[1] - b[1] || compareCodeUnit(a[0], b[0]))
     .slice(0, Math.max(0, maxNewlyExpanded));
   for (const [anc] of prioritized) {
     next.add(anc);

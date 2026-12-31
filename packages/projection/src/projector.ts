@@ -21,6 +21,7 @@ import {
   getStrictAncestors,
   isStrictAncestor,
 } from "./hierarchy.ts";
+import { compareCodeUnit } from "./model-index.ts";
 import { computeAtomicTrace } from "./trace.ts";
 
 const TRACE_ROLE_PRIORITY: Readonly<Record<TraceRole, number>> = {
@@ -477,7 +478,7 @@ export function projectFrontier(
     });
   }
 
-  edges.sort((a, b) => a.id.localeCompare(b.id));
+  edges.sort((a, b) => compareCodeUnit(a.id, b.id));
 
   return {
     direction: state.direction,
@@ -537,7 +538,7 @@ export function computeEdgeUnfurlExpansion(
   }
 
   const prioritized = [...candidateDepth.entries()]
-    .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => a[1] - b[1] || compareCodeUnit(a[0], b[0]))
     .slice(0, Math.max(0, maxNewlyExpandedContainers));
   for (const [anc] of prioritized) {
     next.add(anc);

@@ -1,11 +1,20 @@
 export {
   collectDescendantIds,
   findLowestCommonAncestor,
+  getElementDepth,
   getStrictAncestors,
   isStrictAncestor,
   searchArchElements,
   type ElementSearchResult,
 } from "./hierarchy.ts";
+
+export {
+  compareCodeUnit,
+  getArchModelIndex,
+  type ArchModelIndex,
+  type ArchModelNodeIndex,
+  type PreparedSearchEntry,
+} from "./model-index.ts";
 
 export {
   computeEdgeUnfurlExpansion,

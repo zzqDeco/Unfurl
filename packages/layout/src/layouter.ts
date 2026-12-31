@@ -1,19 +1,25 @@
 import type {
   Fqn,
   FrontierGraph,
-  LayoutEdge,
-  LayoutNode,
   LayoutScene,
   Point,
-  ProjectedEdge,
   Rect,
 } from "@unfurl/contracts";
 import ELK from "elkjs/lib/elk.bundled.js";
 import {
+  hydrateLayoutScene,
+  toCompactLayoutInput,
+  type CompactLayoutEdgeInput,
+  type CompactLayoutEdgeOutput,
+  type CompactLayoutInput,
+  type CompactLayoutNodeInput,
+  type CompactLayoutNodeOutput,
+  type CompactLayoutOutput,
+} from "./compact-protocol.ts";
+import {
   formatElkPadding,
   getContainerHeaderHeight,
   getContainerPadding,
-  measureCardMetrics,
   measureVisualUnits,
 } from "./metrics.ts";
 
@@ -50,22 +56,22 @@ interface ElkNodeLike {
 const ROOT_ELK_ID = "__unfurl_root__";
 
 function findCommonFrontierContainer(
-  frontier: FrontierGraph,
+  nodes: Readonly<Record<Fqn, CompactLayoutNodeInput>>,
   a: Fqn,
   b: Fqn,
 ): Fqn | null {
   const ancA = new Set<Fqn>();
-  let curA = frontier.nodes[a]?.parentId ?? null;
+  let curA = nodes[a]?.parentId ?? null;
   while (curA !== null) {
     ancA.add(curA);
-    curA = frontier.nodes[curA]?.parentId ?? null;
+    curA = nodes[curA]?.parentId ?? null;
   }
-  let curB = frontier.nodes[b]?.parentId ?? null;
+  let curB = nodes[b]?.parentId ?? null;
   while (curB !== null) {
     if (ancA.has(curB)) {
       return curB;
     }
-    curB = frontier.nodes[curB]?.parentId ?? null;
+    curB = nodes[curB]?.parentId ?? null;
   }
   return null;
 }
@@ -74,17 +80,17 @@ function computeExternalBiasSeed(
   nodeId: Fqn,
   parentId: Fqn,
   childIndex: number,
-  frontier: FrontierGraph,
-  prevScene: LayoutScene | null,
+  input: CompactLayoutInput,
   incidentNeighbors: ReadonlyMap<Fqn, readonly Fqn[]>,
 ): Point {
-  const isHorizontal = frontier.direction === "RIGHT";
-  if (!prevScene) {
+  const isHorizontal = input.direction === "RIGHT";
+  const prevNodes = input.prevNodes;
+  if (!prevNodes) {
     return isHorizontal
       ? { x: 120, y: childIndex * 116 }
       : { x: childIndex * 240, y: 120 };
   }
-  const prevParent = prevScene.nodes[parentId];
+  const prevParent = prevNodes[parentId];
   if (!prevParent) {
     return isHorizontal
       ? { x: 120, y: childIndex * 116 }
@@ -101,8 +107,8 @@ function computeExternalBiasSeed(
     for (const neighborId of neighbors) {
       if (neighborId === parentId) continue;
       // Skip siblings inside the same parent
-      if (frontier.nodes[neighborId]?.parentId === parentId) continue;
-      const prevNeighbor = prevScene.nodes[neighborId];
+      if (input.nodes[neighborId]?.parentId === parentId) continue;
+      const prevNeighbor = prevNodes[neighborId];
       if (!prevNeighbor) continue;
       const nCx = prevNeighbor.worldRect.x + prevNeighbor.worldRect.width / 2;
       const nCy = prevNeighbor.worldRect.y + prevNeighbor.worldRect.height / 2;
@@ -147,27 +153,23 @@ function buildFallbackBorderPoints(src: Rect, dst: Rect): Point[] {
 export class CompoundIncrementalLayouter {
   private readonly elk = new ELK();
 
-  async layout(
-    frontier: FrontierGraph,
-    prevScene: LayoutScene | null = null,
-  ): Promise<LayoutScene> {
-    if (frontier.orderedNodeIds.length === 0) {
+  async layoutCompact(input: CompactLayoutInput): Promise<CompactLayoutOutput> {
+    if (input.orderedNodeIds.length === 0) {
       return {
-        direction: frontier.direction,
+        direction: input.direction,
         bounds: { x: 0, y: 0, width: 0, height: 0 },
         nodes: {},
-        orderedNodeIds: [],
         edges: [],
       };
     }
 
     // Group edges by lowest common expanded frontier container (or root)
     // and pre-index incident neighbors in O(E) for O(V + E) seed computation.
-    const edgesByContainer = new Map<string, ProjectedEdge[]>();
-    const edgeById = new Map<string, ProjectedEdge>();
+    const edgesByContainer = new Map<string, CompactLayoutEdgeInput[]>();
+    const edgeById = new Map<string, CompactLayoutEdgeInput>();
     const incidentNeighbors = new Map<Fqn, Fqn[]>();
 
-    for (const edge of frontier.edges) {
+    for (const edge of input.edges) {
       edgeById.set(edge.id, edge);
       let srcList = incidentNeighbors.get(edge.source);
       if (!srcList) {
@@ -183,7 +185,11 @@ export class CompoundIncrementalLayouter {
       }
       dstList.push(edge.source);
 
-      const lca = findCommonFrontierContainer(frontier, edge.source, edge.target);
+      const lca = findCommonFrontierContainer(
+        input.nodes,
+        edge.source,
+        edge.target,
+      );
       const ownerKey = lca ?? ROOT_ELK_ID;
       let list = edgesByContainer.get(ownerKey);
       if (!list) {
@@ -196,7 +202,7 @@ export class CompoundIncrementalLayouter {
     const baseLayerOptions: Record<string, string> = {
       "elk.algorithm": "layered",
       "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-      "elk.direction": frontier.direction,
+      "elk.direction": input.direction,
       "elk.edgeRouting": "ORTHOGONAL",
       "elk.layered.crossingMinimization.semiInteractive": "true",
       "elk.layered.cycleBreaking.strategy": "GREEDY",
@@ -207,14 +213,16 @@ export class CompoundIncrementalLayouter {
       "elk.layered.spacing.edgeNodeBetweenLayers": "34",
     };
 
+    const prevNodes = input.prevNodes;
+
     const buildElkNode = (id: Fqn, siblingIndex: number): ElkNodeLike => {
-      const fNode = frontier.nodes[id]!;
-      const prevNode = prevScene?.nodes[id];
+      const fNode = input.nodes[id]!;
+      const prevNode = prevNodes?.[id];
 
       if (fNode.mode === "container") {
         const pad = getContainerPadding(fNode.depth);
         const childElkNodes = fNode.childIds
-          .filter((cid) => Boolean(frontier.nodes[cid]))
+          .filter((cid) => Boolean(input.nodes[cid]))
           .map((cid, idx) => buildElkNode(cid, idx));
         const containerEdges = (edgesByContainer.get(id) ?? []).map((e) => ({
           id: e.id,
@@ -224,7 +232,7 @@ export class CompoundIncrementalLayouter {
 
         const minHeaderW = Math.max(
           260,
-          Math.ceil(measureVisualUnits(fNode.element.title) * 8.2 + 104),
+          Math.ceil(measureVisualUnits(fNode.title) * 8.2 + 104),
         );
 
         const elkContainer: ElkNodeLike = {
@@ -251,8 +259,7 @@ export class CompoundIncrementalLayouter {
             id,
             fNode.parentId,
             siblingIndex,
-            frontier,
-            prevScene,
+            input,
             incidentNeighbors,
           );
           elkContainer.x = seed.x;
@@ -261,11 +268,10 @@ export class CompoundIncrementalLayouter {
         return elkContainer;
       }
 
-      const metrics = measureCardMetrics(fNode);
       const elkLeaf: ElkNodeLike = {
         id,
-        width: metrics.width,
-        height: metrics.height,
+        width: fNode.width,
+        height: fNode.height,
       };
       if (prevNode) {
         elkLeaf.x = prevNode.localRect.x;
@@ -275,8 +281,7 @@ export class CompoundIncrementalLayouter {
           id,
           fNode.parentId,
           siblingIndex,
-          frontier,
-          prevScene,
+          input,
           incidentNeighbors,
         );
         elkLeaf.x = seed.x;
@@ -291,8 +296,8 @@ export class CompoundIncrementalLayouter {
         ...baseLayerOptions,
         "elk.padding": "[top=32,left=32,bottom=32,right=32]",
       },
-      children: frontier.rootIds
-        .filter((rid) => Boolean(frontier.nodes[rid]))
+      children: input.rootIds
+        .filter((rid) => Boolean(input.nodes[rid]))
         .map((rid, idx) => buildElkNode(rid, idx)),
       edges: (edgesByContainer.get(ROOT_ELK_ID) ?? []).map((e) => ({
         id: e.id,
@@ -306,7 +311,7 @@ export class CompoundIncrementalLayouter {
     const worldOrigins = new Map<string, Point>();
     worldOrigins.set(ROOT_ELK_ID, { x: 0, y: 0 });
 
-    const layoutNodes: Record<Fqn, LayoutNode> = {};
+    const outNodes: Record<Fqn, CompactLayoutNodeOutput> = {};
     const collectedEdges: Array<{ ownerId: string; elkEdge: ElkEdgeLike }> = [];
 
     const collectNodes = (
@@ -322,21 +327,16 @@ export class CompoundIncrementalLayouter {
 
       if (elkNode.id !== ROOT_ELK_ID) {
         const fqn = elkNode.id as Fqn;
-        const fNode = frontier.nodes[fqn];
+        const fNode = input.nodes[fqn];
         if (fNode) {
           worldOrigins.set(elkNode.id, { x: wx, y: wy });
-          layoutNodes[fqn] = {
-            id: fqn,
-            parentId: fNode.parentId,
-            mode: fNode.mode,
-            depth: fNode.depth,
+          outNodes[fqn] = {
             worldRect: { x: wx, y: wy, width: w, height: h },
             localRect: { x: lx, y: ly, width: w, height: h },
             headerHeight:
               fNode.mode === "container"
                 ? getContainerHeaderHeight(fNode.depth)
                 : 0,
-            frontier: fNode,
           };
         }
       }
@@ -359,7 +359,7 @@ export class CompoundIncrementalLayouter {
     collectNodes(result, { x: 0, y: 0 });
 
     // Normalize edge polyline coordinates to absolute world coordinates
-    const layoutEdges: LayoutEdge[] = [];
+    const outEdges: CompactLayoutEdgeOutput[] = [];
     for (const { ownerId, elkEdge } of collectedEdges) {
       const projected = edgeById.get(elkEdge.id);
       if (!projected) continue;
@@ -381,19 +381,16 @@ export class CompoundIncrementalLayouter {
           { x: origin.x + section.endPoint.x, y: origin.y + section.endPoint.y },
         ];
       } else {
-        const srcRect = layoutNodes[projected.source]?.worldRect;
-        const dstRect = layoutNodes[projected.target]?.worldRect;
+        const srcRect = outNodes[projected.source]?.worldRect;
+        const dstRect = outNodes[projected.target]?.worldRect;
         if (srcRect && dstRect) {
           points = buildFallbackBorderPoints(srcRect, dstRect);
         }
       }
 
-      layoutEdges.push({
+      outEdges.push({
         id: projected.id,
-        source: projected.source,
-        target: projected.target,
         points,
-        edge: projected,
       });
     }
 
@@ -402,8 +399,8 @@ export class CompoundIncrementalLayouter {
     let minY = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
-    for (const id of frontier.orderedNodeIds) {
-      const n = layoutNodes[id];
+    for (const id of input.orderedNodeIds) {
+      const n = outNodes[id];
       if (!n) continue;
       minX = Math.min(minX, n.worldRect.x);
       minY = Math.min(minY, n.worldRect.y);
@@ -417,11 +414,19 @@ export class CompoundIncrementalLayouter {
         : { x: 0, y: 0, width: 0, height: 0 };
 
     return {
-      direction: frontier.direction,
+      direction: input.direction,
       bounds,
-      nodes: layoutNodes,
-      orderedNodeIds: frontier.orderedNodeIds,
-      edges: layoutEdges,
+      nodes: outNodes,
+      edges: outEdges,
     };
+  }
+
+  async layout(
+    frontier: FrontierGraph,
+    prevScene: LayoutScene | null = null,
+  ): Promise<LayoutScene> {
+    const compactInput = toCompactLayoutInput(frontier, prevScene);
+    const compactOutput = await this.layoutCompact(compactInput);
+    return hydrateLayoutScene(frontier, compactOutput);
   }
 }
