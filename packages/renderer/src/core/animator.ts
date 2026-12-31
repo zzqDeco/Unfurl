@@ -7,14 +7,19 @@ import type {
   Fqn,
   LayoutNode,
   LayoutScene,
+  LodTier,
   Point,
   ProjectedEdge,
   Rect,
   TransitionLineage,
 } from "@unfurl/contracts";
+import RBush, { type BBox } from "rbush";
 import { UNFURL_SPRINGS } from "./design-tokens.ts";
 import {
+  buildLabelObstacleTree,
+  generateEdgeLabelCandidates,
   layoutEdgeLabels,
+  resolveActiveEdgeLabel,
   type LabelLayoutEdgeInput,
   type LabelObstacleNode,
   type ResolvedEdgeLabel,
@@ -40,6 +45,11 @@ import {
   type Spring1D,
 } from "./spring.ts";
 
+interface MutablePoint {
+  x: number;
+  y: number;
+}
+
 interface AnimatedNode {
   id: Fqn;
   x: Spring1D;
@@ -58,14 +68,52 @@ interface AnimatedEdge {
   target: Fqn;
   xs: Spring1D[];
   ys: Spring1D[];
+  sampleScratch: MutablePoint[];
   targetPoints: readonly Point[];
+  targetCandidates: readonly Point[];
   targetLabelAnchor: Point;
   targetLabelBox: Rect | null;
   targetBounds: Rect;
+  framePoints: readonly Point[];
+  frameBounds: Rect;
+  frameLabelAnchor: Point;
   isSettled: boolean;
   opacity: Spring1D;
   edge: ProjectedEdge;
   isExiting: boolean;
+}
+
+function compareCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function makeSampleScratch(
+  xs: readonly Spring1D[],
+  ys: readonly Spring1D[],
+): MutablePoint[] {
+  const out: MutablePoint[] = new Array(xs.length);
+  for (let i = 0; i < xs.length; i++) {
+    out[i] = { x: xs[i]!.pos, y: ys[i]!.pos };
+  }
+  return out;
+}
+
+function refreshMovingEdgeGeometry(anim: AnimatedEdge): void {
+  const scratch = anim.sampleScratch;
+  for (let i = 0; i < anim.xs.length; i++) {
+    scratch[i]!.x = anim.xs[i]!.pos;
+    scratch[i]!.y = anim.ys[i]!.pos;
+  }
+  const simplified = simplifyCollinear(scratch, 0.7);
+  anim.framePoints = simplified;
+  anim.frameBounds = computePointsBounds(simplified);
+  anim.frameLabelAnchor = computeEdgeLabelAnchor(simplified);
+}
+
+function syncSettledEdgeGeometry(anim: AnimatedEdge): void {
+  anim.framePoints = anim.targetPoints;
+  anim.frameBounds = anim.targetBounds;
+  anim.frameLabelAnchor = anim.targetLabelAnchor;
 }
 
 function computePointsBounds(pts: readonly Point[]): Rect {
@@ -73,7 +121,8 @@ function computePointsBounds(pts: readonly Point[]): Rect {
   let minY = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
-  for (const p of pts) {
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
     if (p.x < minX) minX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.x > maxX) maxX = p.x;
@@ -145,6 +194,15 @@ function rectsIntersect(a: Rect, b: Rect): boolean {
   );
 }
 
+function rectsStrictlyOverlap(a: Rect, b: Rect): boolean {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
+}
+
 export interface InteractionOverlayState {
   readonly hoveredNodeId: Fqn | null;
   readonly hoveredEdgeId: string | null;
@@ -165,8 +223,42 @@ export class SceneAnimator {
   private hasInitialized = false;
   private worldMoving = false;
   private hitMapDirty = true;
-  private cachedFrameLabelKey = "";
-  private cachedFrameLabels: Map<string, ResolvedEdgeLabel> | null = null;
+
+  // Pre-sorted node draw list (rebuilt only on transition / exit completion, never per pan frame)
+  private orderedDrawNodes: AnimatedNode[] = [];
+  private drawOrderDirty = true;
+
+  // Settled resting label cache keyed by `${lod}\0${zoomVisible}` (decoupled from hover/selection)
+  private settledObstacles: LabelObstacleNode[] = [];
+  private settledObstacleTree: RBush<BBox> = new RBush<BBox>();
+  private settledEdgeInputs: LabelLayoutEdgeInput[] = [];
+  private readonly restingLabelCache = new Map<
+    string,
+    Map<string, ResolvedEdgeLabel>
+  >();
+  private labelLayoutCount = 0;
+
+  constructor() {
+    // Lazily rebuild world RBush on demand if pick() is invoked mid-animation while hitMapDirty
+    this.hitMap.setBeforePick(() => {
+      if (this.hitMapDirty) {
+        this.rebuildWorldHitMap();
+        this.hitMapDirty = false;
+      }
+    });
+  }
+
+  private isWorldAnimating(): boolean {
+    return (
+      this.worldMoving ||
+      this.exitingNodes.size > 0 ||
+      this.exitingEdges.size > 0
+    );
+  }
+
+  getLabelLayoutCount(): number {
+    return this.labelLayoutCount;
+  }
 
   getCamera(): CameraState {
     return {
@@ -218,9 +310,7 @@ export class SceneAnimator {
     const anchor =
       anim.isSettled && anim.targetPoints.length >= 2
         ? anim.targetLabelAnchor
-        : computeEdgeLabelAnchor(
-            anim.xs.map((sx, idx) => ({ x: sx.pos, y: anim.ys[idx]!.pos })),
-          );
+        : anim.frameLabelAnchor;
     return {
       x: anchor.x * this.camZoom.pos + this.camPanX.pos,
       y: anchor.y * this.camZoom.pos + this.camPanY.pos,
@@ -235,8 +325,7 @@ export class SceneAnimator {
     const isInitial = !this.hasInitialized;
     this.hasInitialized = true;
     this.hitMapDirty = true;
-    this.cachedFrameLabelKey = "";
-    this.cachedFrameLabels = null;
+    this.drawOrderDirty = true;
     this.worldMoving = !isInitial;
 
     // Snapshot previous node instantaneous rects before updating activeNodes
@@ -349,60 +438,84 @@ export class SceneAnimator {
       }
     }
 
-    // Resample next edges to fixed 20 points for smooth 1 <-> N unzip/zip morphing,
-    // while retaining exact normalized orthogonal points & collision-resolved anchors for crisp settled rendering.
+    // Normalize next edges once, precompute candidate label anchors once, and solve settled LOD-0 labels once
     const normalizedEntries: Array<{
       readonly edge: LayoutScene["edges"][number];
       readonly targetPoints: Point[];
+      readonly targetCandidates: Point[];
     }> = [];
-    for (const lEdge of nextScene.edges) {
+    for (let i = 0; i < nextScene.edges.length; i++) {
+      const lEdge = nextScene.edges[i]!;
+      const targetPoints = normalizeOrthogonalPolyline(lEdge.points);
       normalizedEntries.push({
         edge: lEdge,
-        targetPoints: normalizeOrthogonalPolyline(lEdge.points),
+        targetPoints,
+        targetCandidates: generateEdgeLabelCandidates(targetPoints, true),
       });
     }
 
-    const obstacleNodes: LabelObstacleNode[] = nextScene.orderedNodeIds
-      .map((id) => nextScene.nodes[id])
-      .filter((n): n is LayoutNode => Boolean(n))
-      .map((n) => ({
+    const obstacleNodes: LabelObstacleNode[] = [];
+    for (let i = 0; i < nextScene.orderedNodeIds.length; i++) {
+      const n = nextScene.nodes[nextScene.orderedNodeIds[i]!];
+      if (!n) continue;
+      obstacleNodes.push({
         id: n.id,
         mode: n.mode,
         rect: n.worldRect,
         headerHeight: n.headerHeight,
         opacity: 1,
-      }));
-    const settledLabelMap = layoutEdgeLabels(
-      obstacleNodes,
-      normalizedEntries.map(({ edge, targetPoints }) => ({
+      });
+    }
+    const obstacleTree = buildLabelObstacleTree(obstacleNodes);
+    const settledEdgeInputs: LabelLayoutEdgeInput[] = normalizedEntries.map(
+      ({ edge, targetPoints, targetCandidates }) => ({
         id: edge.id,
         points: targetPoints,
         edge: edge.edge,
         opacity: 1,
         isSpotlighted: edge.edge.isSpotlighted,
-      })),
+        candidates: targetCandidates,
+        alreadyNormalized: true,
+      }),
+    );
+
+    this.settledObstacles = obstacleNodes;
+    this.settledObstacleTree = obstacleTree;
+    this.settledEdgeInputs = settledEdgeInputs;
+    this.restingLabelCache.clear();
+
+    const settledLabelMap = layoutEdgeLabels(
+      obstacleNodes,
+      settledEdgeInputs,
       0,
       1,
+      obstacleTree,
     );
+    this.labelLayoutCount += 1;
+    this.restingLabelCache.set("0:1", settledLabelMap);
 
     const nextEdgeMap = new Map<
       string,
       {
         edge: LayoutScene["edges"][number];
         targetPoints: Point[];
+        targetCandidates: Point[];
         targetLabelAnchor: Point;
         targetLabelBox: Rect | null;
         targetBounds: Rect;
         samples: Point[];
       }
     >();
-    for (const { edge: lEdge, targetPoints } of normalizedEntries) {
+    for (const { edge: lEdge, targetPoints, targetCandidates } of normalizedEntries) {
       const resolved = settledLabelMap.get(lEdge.id);
       nextEdgeMap.set(lEdge.id, {
         edge: lEdge,
         targetPoints,
+        targetCandidates,
         targetLabelAnchor:
-          resolved?.anchor ?? computeEdgeLabelAnchor(targetPoints),
+          resolved?.anchor ??
+          targetCandidates[0] ??
+          computeEdgeLabelAnchor(targetPoints),
         targetLabelBox: resolved?.box ?? null,
         targetBounds: computePointsBounds(targetPoints),
         samples: resamplePolyline(targetPoints, DEFAULT_EDGE_SAMPLES),
@@ -425,6 +538,7 @@ export class SceneAnimator {
         retargetSpring(anim.opacity, 0);
         anim.isSettled = false;
         anim.isExiting = true;
+        refreshMovingEdgeGeometry(anim);
         this.exitingEdges.set(id, anim);
         this.activeEdges.delete(id);
       }
@@ -436,6 +550,7 @@ export class SceneAnimator {
       {
         edge: lEdge,
         targetPoints,
+        targetCandidates,
         targetLabelAnchor,
         targetLabelBox,
         targetBounds,
@@ -448,6 +563,7 @@ export class SceneAnimator {
         reclaimed.isExiting = false;
         reclaimed.isSettled = false;
         reclaimed.targetPoints = targetPoints;
+        reclaimed.targetCandidates = targetCandidates;
         reclaimed.targetLabelAnchor = targetLabelAnchor;
         reclaimed.targetLabelBox = targetLabelBox;
         reclaimed.targetBounds = targetBounds;
@@ -457,6 +573,7 @@ export class SceneAnimator {
           retargetSpring(reclaimed.ys[i]!, samples[i]!.y);
         }
         retargetSpring(reclaimed.opacity, 1);
+        refreshMovingEdgeGeometry(reclaimed);
         this.activeEdges.set(id, reclaimed);
         continue;
       }
@@ -465,6 +582,7 @@ export class SceneAnimator {
       if (existing) {
         existing.edge = lEdge.edge;
         existing.targetPoints = targetPoints;
+        existing.targetCandidates = targetCandidates;
         existing.targetLabelAnchor = targetLabelAnchor;
         existing.targetLabelBox = targetLabelBox;
         existing.targetBounds = targetBounds;
@@ -474,17 +592,25 @@ export class SceneAnimator {
           retargetSpring(existing.ys[i]!, samples[i]!.y);
         }
         retargetSpring(existing.opacity, 1);
+        refreshMovingEdgeGeometry(existing);
       } else if (isInitial) {
+        const xs = samples.map((p) => createSpring(p.x));
+        const ys = samples.map((p) => createSpring(p.y));
         this.activeEdges.set(id, {
           id,
           source: lEdge.source,
           target: lEdge.target,
-          xs: samples.map((p) => createSpring(p.x)),
-          ys: samples.map((p) => createSpring(p.y)),
+          xs,
+          ys,
+          sampleScratch: makeSampleScratch(xs, ys),
           targetPoints,
+          targetCandidates,
           targetLabelAnchor,
           targetLabelBox,
           targetBounds,
+          framePoints: targetPoints,
+          frameBounds: targetBounds,
+          frameLabelAnchor: targetLabelAnchor,
           isSettled: true,
           opacity: createSpring(1),
           edge: lEdge.edge,
@@ -494,21 +620,30 @@ export class SceneAnimator {
         const splitFromId = lineage.edgeSplitFrom.get(id);
         const startSamples =
           (splitFromId ? prevEdgePts.get(splitFromId) : undefined) ?? samples;
-        this.activeEdges.set(id, {
+        const xs = samples.map((p, i) => createSpring(startSamples[i]!.x, p.x));
+        const ys = samples.map((p, i) => createSpring(startSamples[i]!.y, p.y));
+        const created: AnimatedEdge = {
           id,
           source: lEdge.source,
           target: lEdge.target,
-          xs: samples.map((p, i) => createSpring(startSamples[i]!.x, p.x)),
-          ys: samples.map((p, i) => createSpring(startSamples[i]!.y, p.y)),
+          xs,
+          ys,
+          sampleScratch: makeSampleScratch(xs, ys),
           targetPoints,
+          targetCandidates,
           targetLabelAnchor,
           targetLabelBox,
           targetBounds,
+          framePoints: targetPoints,
+          frameBounds: targetBounds,
+          frameLabelAnchor: targetLabelAnchor,
           isSettled: false,
           opacity: createSpring(splitFromId ? 0.65 : 0, 1),
           edge: lEdge.edge,
           isExiting: false,
-        });
+        };
+        refreshMovingEdgeGeometry(created);
+        this.activeEdges.set(id, created);
       }
     }
 
@@ -536,14 +671,8 @@ export class SceneAnimator {
     }
 
     let worldStillMoving = false;
-    if (
-      this.worldMoving ||
-      this.exitingNodes.size > 0 ||
-      this.exitingEdges.size > 0
-    ) {
+    if (this.isWorldAnimating()) {
       this.hitMapDirty = true;
-      this.cachedFrameLabelKey = "";
-      this.cachedFrameLabels = null;
 
       for (const anim of this.activeNodes.values()) {
         if (stepSpring(anim.x, NODE_OMEGA, dtSeconds)) worldStillMoving = true;
@@ -569,6 +698,7 @@ export class SceneAnimator {
         }
         if (!nodeMoving || anim.opacity.pos <= 0.02) {
           this.exitingNodes.delete(id);
+          this.drawOrderDirty = true;
         } else {
           worldStillMoving = true;
         }
@@ -584,7 +714,12 @@ export class SceneAnimator {
           edgeMoving = true;
         }
         anim.isSettled = !edgeMoving;
-        if (edgeMoving) worldStillMoving = true;
+        if (edgeMoving) {
+          worldStillMoving = true;
+          refreshMovingEdgeGeometry(anim);
+        } else {
+          syncSettledEdgeGeometry(anim);
+        }
       }
 
       for (const [id, anim] of this.exitingEdges) {
@@ -600,6 +735,7 @@ export class SceneAnimator {
           this.exitingEdges.delete(id);
         } else {
           worldStillMoving = true;
+          refreshMovingEdgeGeometry(anim);
         }
       }
 
@@ -607,6 +743,47 @@ export class SceneAnimator {
     }
 
     return camMoving || worldStillMoving;
+  }
+
+  private ensureDrawOrder(): void {
+    if (!this.drawOrderDirty) return;
+    const list: AnimatedNode[] = [];
+    for (const anim of this.activeNodes.values()) list.push(anim);
+    for (const anim of this.exitingNodes.values()) list.push(anim);
+
+    // Draw order: outer containers -> inner containers -> cards (shallow -> deep)
+    list.sort((a, b) => {
+      const rankA = a.layoutNode.mode === "container" ? 0 : 1;
+      const rankB = b.layoutNode.mode === "container" ? 0 : 1;
+      if (rankA !== rankB) return rankA - rankB;
+      if (a.layoutNode.depth !== b.layoutNode.depth) {
+        return a.layoutNode.depth - b.layoutNode.depth;
+      }
+      return compareCodeUnit(a.id, b.id);
+    });
+
+    this.orderedDrawNodes = list;
+    this.drawOrderDirty = false;
+  }
+
+  private getRestingLabels(
+    lod: LodTier,
+    zoomVisible: boolean,
+  ): Map<string, ResolvedEdgeLabel> {
+    const key = `${lod}:${zoomVisible ? 1 : 0}`;
+    const hit = this.restingLabelCache.get(key);
+    if (hit) return hit;
+
+    const solved = layoutEdgeLabels(
+      this.settledObstacles,
+      this.settledEdgeInputs,
+      lod,
+      zoomVisible ? 1 : 0.1,
+      this.settledObstacleTree,
+    );
+    this.labelLayoutCount += 1;
+    this.restingLabelCache.set(key, solved);
+    return solved;
   }
 
   private rebuildWorldHitMap(): void {
@@ -633,24 +810,13 @@ export class SceneAnimator {
     const hitEdges: HitEdgeInput[] = [];
     for (const anim of this.activeEdges.values()) {
       if (anim.isExiting || anim.opacity.pos < 0.15) continue;
-      const settled = anim.isSettled && anim.targetPoints.length >= 2;
-      const renderPts: readonly Point[] = settled
-        ? anim.targetPoints
-        : simplifyCollinear(
-            anim.xs.map((sx, idx) => ({
-              x: sx.pos,
-              y: anim.ys[idx]!.pos,
-            })),
-            0.7,
-          );
+      const renderPts = anim.framePoints;
       if (renderPts.length < 2) continue;
       hitEdges.push({
         id: anim.id,
         points: renderPts,
-        labelAnchor: settled
-          ? anim.targetLabelAnchor
-          : computeEdgeLabelAnchor(renderPts),
-        labelBox: settled ? anim.targetLabelBox : undefined,
+        labelAnchor: anim.frameLabelAnchor,
+        labelBox: anim.isSettled ? anim.targetLabelBox : undefined,
         opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
         isExiting: false,
         edge: anim.edge,
@@ -667,6 +833,7 @@ export class SceneAnimator {
   ): { readonly displayList: DisplayList; readonly hitMap: SpatialHitMap } {
     const camera = this.getCamera();
     const lod = resolveLodTier(camera.zoom);
+    const animating = this.isWorldAnimating();
 
     const worldViewport: Rect = {
       x: -camera.panX / camera.zoom - 120,
@@ -675,15 +842,18 @@ export class SceneAnimator {
       height: viewportHeight / camera.zoom + 240,
     };
 
+    // 1. Frustum-cull pre-sorted nodes with ZERO per-frame sorting or localeCompare
+    this.ensureDrawOrder();
     const allNodes: DisplayNodeItem[] = [];
-    const emitNode = (anim: AnimatedNode): void => {
+    for (let i = 0; i < this.orderedDrawNodes.length; i++) {
+      const anim = this.orderedDrawNodes[i]!;
       const rect: Rect = {
         x: anim.x.pos,
         y: anim.y.pos,
         width: Math.max(1, anim.w.pos),
         height: Math.max(1, anim.h.pos),
       };
-      if (!rectsIntersect(rect, worldViewport)) return;
+      if (!rectsIntersect(rect, worldViewport)) continue;
       allNodes.push({
         id: anim.id,
         parentId: anim.layoutNode.parentId,
@@ -700,50 +870,140 @@ export class SceneAnimator {
         frontier: anim.layoutNode.frontier,
         actions: anim.isExiting ? [] : buildNodeActions(anim.layoutNode, rect),
       });
-    };
+    }
 
-    for (const anim of this.activeNodes.values()) emitNode(anim);
-    for (const anim of this.exitingNodes.values()) emitNode(anim);
+    // 2. Frustum-cull edges using pre-computed single-pass framePoints & frameBounds
+    const restingLabels = this.getRestingLabels(lod, camera.zoom >= 0.18);
 
-    // Draw order: outer containers -> inner containers -> cards (shallow -> deep)
-    allNodes.sort((a, b) => {
-      const rankA = a.mode === "container" ? 0 : 1;
-      const rankB = b.mode === "container" ? 0 : 1;
-      if (rankA !== rankB) return rankA - rankB;
-      if (a.depth !== b.depth) return a.depth - b.depth;
-      return a.id.localeCompare(b.id);
-    });
+    // Resolve ONLY active (hovered / selected) edges incrementally in O(K log N)
+    const activeEdgeResolutions = new Map<string, ResolvedEdgeLabel>();
+    const activePaddedBoxes: Rect[] = [];
 
-    const allEdges: DisplayEdgeItem[] = [];
+    const activeIds: string[] = [];
+    if (interaction.hoveredEdgeId) activeIds.push(interaction.hoveredEdgeId);
+    if (
+      interaction.selectedEdgeId &&
+      interaction.selectedEdgeId !== interaction.hoveredEdgeId
+    ) {
+      activeIds.push(interaction.selectedEdgeId);
+    }
+
+    if (activeIds.length > 0) {
+      let obstacleTree = this.settledObstacleTree;
+      if (animating) {
+        const liveObstacles: LabelObstacleNode[] = [];
+        for (const anim of this.activeNodes.values()) {
+          if (anim.isExiting || anim.opacity.pos < 0.15) continue;
+          liveObstacles.push({
+            id: anim.id,
+            mode: anim.layoutNode.mode,
+            rect: {
+              x: anim.x.pos,
+              y: anim.y.pos,
+              width: Math.max(1, anim.w.pos),
+              height: Math.max(1, anim.h.pos),
+            },
+            headerHeight: anim.layoutNode.headerHeight,
+            opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
+          });
+        }
+        obstacleTree = buildLabelObstacleTree(liveObstacles);
+      }
+
+      for (let i = 0; i < activeIds.length; i++) {
+        const edgeId = activeIds[i]!;
+        const anim = this.activeEdges.get(edgeId);
+        if (!anim || anim.isExiting) continue;
+        const resolved = resolveActiveEdgeLabel(
+          obstacleTree,
+          {
+            id: anim.id,
+            points: anim.framePoints,
+            edge: anim.edge,
+            opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
+            isSpotlighted: anim.edge.isSpotlighted,
+            isHovered: interaction.hoveredEdgeId === anim.id,
+            isSelected: interaction.selectedEdgeId === anim.id,
+            isExiting: false,
+            alreadyNormalized: anim.isSettled,
+          },
+          camera.zoom,
+          anim.isSettled ? anim.targetCandidates : undefined,
+        );
+        activeEdgeResolutions.set(edgeId, resolved);
+        if (resolved.box) {
+          activePaddedBoxes.push({
+            x: resolved.box.x - 4,
+            y: resolved.box.y - 3,
+            width: resolved.box.width + 8,
+            height: resolved.box.height + 6,
+          });
+        }
+      }
+    }
+
+    const finalEdges: DisplayEdgeItem[] = [];
     const emitEdge = (anim: AnimatedEdge): void => {
-      const settled = anim.isSettled && !anim.isExiting && anim.targetPoints.length >= 2;
-      if (settled && !rectsIntersect(anim.targetBounds, worldViewport)) {
-        return;
+      if (!rectsIntersect(anim.frameBounds, worldViewport)) return;
+      const isHovered = interaction.hoveredEdgeId === anim.id;
+      const isSelected = interaction.selectedEdgeId === anim.id;
+      const opacity = Math.min(1, Math.max(0, anim.opacity.pos));
+
+      let labelAnchor = anim.frameLabelAnchor;
+      let labelMode: DisplayEdgeItem["labelMode"] = "hidden";
+      let labelText = "";
+      let labelBox: Rect | null = null;
+
+      if (!anim.isExiting) {
+        const activeResolved = activeEdgeResolutions.get(anim.id);
+        if (activeResolved) {
+          labelAnchor = activeResolved.anchor;
+          labelMode = activeResolved.mode;
+          labelText = activeResolved.text;
+          labelBox = activeResolved.box;
+        } else {
+          const resting = restingLabels.get(anim.id);
+          if (resting && resting.mode !== "hidden") {
+            if (anim.isSettled) {
+              let occludedByActive = false;
+              if (resting.box && activePaddedBoxes.length > 0) {
+                for (let k = 0; k < activePaddedBoxes.length; k++) {
+                  if (rectsStrictlyOverlap(resting.box, activePaddedBoxes[k]!)) {
+                    occludedByActive = true;
+                    break;
+                  }
+                }
+              }
+              if (!occludedByActive) {
+                labelAnchor = resting.anchor;
+                labelMode = resting.mode;
+                labelText = resting.text;
+                labelBox = resting.box;
+              }
+            } else {
+              // Mid-flight moving edge glides cleanly with its pre-solved resting text
+              labelAnchor = anim.frameLabelAnchor;
+              labelMode = resting.mode;
+              labelText = resting.text;
+              labelBox = null;
+            }
+          }
+        }
       }
-      const renderPts: readonly Point[] = settled
-        ? anim.targetPoints
-        : simplifyCollinear(
-            anim.xs.map((sx, idx) => ({
-              x: sx.pos,
-              y: anim.ys[idx]!.pos,
-            })),
-            0.7,
-          );
-      if (!settled && !rectsIntersect(computePointsBounds(renderPts), worldViewport)) {
-        return;
-      }
-      allEdges.push({
+
+      finalEdges.push({
         id: anim.id,
         source: anim.source,
         target: anim.target,
-        points: renderPts,
-        labelAnchor: settled
-          ? anim.targetLabelAnchor
-          : computeEdgeLabelAnchor(renderPts),
-        opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
+        points: anim.framePoints,
+        labelAnchor,
+        labelMode,
+        labelText,
+        labelBox,
+        opacity,
         isSpotlighted: anim.edge.isSpotlighted,
-        isHovered: interaction.hoveredEdgeId === anim.id,
-        isSelected: interaction.selectedEdgeId === anim.id,
+        isHovered,
+        isSelected,
         isExiting: anim.isExiting,
         edge: anim.edge,
       });
@@ -752,85 +1012,9 @@ export class SceneAnimator {
     for (const anim of this.activeEdges.values()) emitEdge(anim);
     for (const anim of this.exitingEdges.values()) emitEdge(anim);
 
-    // Deterministic 2D collision-free label placement (cached across settled pan frames)
-    const canCacheLabels =
-      !this.worldMoving &&
-      !this.hitMapDirty &&
-      this.exitingNodes.size === 0 &&
-      this.exitingEdges.size === 0;
-    const frameLabelKey = canCacheLabels
-      ? `${lod}\0${camera.zoom >= 0.18 ? 1 : 0}\0${interaction.hoveredEdgeId ?? ""}\0${interaction.selectedEdgeId ?? ""}\0${this.activeNodes.size}\0${this.activeEdges.size}`
-      : "";
-
-    let resolvedLabels: Map<string, ResolvedEdgeLabel>;
-    if (canCacheLabels && this.cachedFrameLabels && this.cachedFrameLabelKey === frameLabelKey) {
-      resolvedLabels = this.cachedFrameLabels;
-    } else {
-      // Resolve against ALL active nodes & edges in world space so panning never pops/jumps labels
-      const obstacleInput: LabelObstacleNode[] = [];
-      for (const anim of this.activeNodes.values()) {
-        if (anim.isExiting || anim.opacity.pos < 0.15) continue;
-        obstacleInput.push({
-          id: anim.id,
-          mode: anim.layoutNode.mode,
-          rect: {
-            x: anim.x.pos,
-            y: anim.y.pos,
-            width: Math.max(1, anim.w.pos),
-            height: Math.max(1, anim.h.pos),
-          },
-          headerHeight: anim.layoutNode.headerHeight,
-          opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
-        });
-      }
-      const edgeInputs: LabelLayoutEdgeInput[] = [];
-      for (const anim of this.activeEdges.values()) {
-        if (anim.isExiting || anim.opacity.pos < 0.15) continue;
-        const settled = anim.isSettled && anim.targetPoints.length >= 2;
-        const pts: readonly Point[] = settled
-          ? anim.targetPoints
-          : simplifyCollinear(
-              anim.xs.map((sx, idx) => ({ x: sx.pos, y: anim.ys[idx]!.pos })),
-              0.7,
-            );
-        edgeInputs.push({
-          id: anim.id,
-          points: pts,
-          edge: anim.edge,
-          opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
-          isSpotlighted: anim.edge.isSpotlighted,
-          isHovered: interaction.hoveredEdgeId === anim.id,
-          isSelected: interaction.selectedEdgeId === anim.id,
-          isExiting: false,
-        });
-      }
-      resolvedLabels = layoutEdgeLabels(
-        obstacleInput,
-        edgeInputs,
-        lod,
-        camera.zoom,
-      );
-      if (canCacheLabels) {
-        this.cachedFrameLabelKey = frameLabelKey;
-        this.cachedFrameLabels = resolvedLabels;
-      }
-    }
-
-    const finalEdges: DisplayEdgeItem[] = allEdges.map((edgeItem) => {
-      const resolved = resolvedLabels.get(edgeItem.id);
-      if (!resolved) {
-        return { ...edgeItem, labelMode: "hidden", labelText: "", labelBox: null };
-      }
-      return {
-        ...edgeItem,
-        labelAnchor: resolved.anchor,
-        labelMode: resolved.mode,
-        labelText: resolved.text,
-        labelBox: resolved.box,
-      };
-    });
-
-    if (this.hitMapDirty) {
+    // Rebuild RBush eagerly ONLY when settled (initial load or post-animation settle).
+    // During mid-flight spring frames, rebuild is deferred lazily until `hitMap.pick()` is actually invoked.
+    if (this.hitMapDirty && !animating) {
       this.rebuildWorldHitMap();
       this.hitMapDirty = false;
     }

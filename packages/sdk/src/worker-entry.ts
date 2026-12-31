@@ -1,14 +1,20 @@
 import type { FrontierGraph, LayoutScene } from "@unfurl/contracts";
-import { CompoundIncrementalLayouter } from "@unfurl/layout";
+import {
+  CompoundIncrementalLayouter,
+  type CompactLayoutInput,
+  type CompactLayoutOutput,
+} from "@unfurl/layout";
 
 export interface LayoutWorkerRequest {
   readonly seq: number;
-  readonly frontier: FrontierGraph;
-  readonly prevScene: LayoutScene | null;
+  readonly compact?: CompactLayoutInput;
+  readonly frontier?: FrontierGraph;
+  readonly prevScene?: LayoutScene | null;
 }
 
 export interface LayoutWorkerResponse {
   readonly seq: number;
+  readonly output?: CompactLayoutOutput;
   readonly scene?: LayoutScene;
   readonly superseded?: boolean;
   readonly error?: string;
@@ -37,12 +43,18 @@ async function drain(): Promise<void> {
       }
 
       try {
-        const scene = await layouter.layout(
-          candidate.frontier,
-          candidate.prevScene,
-        );
-        const msg: LayoutWorkerResponse = { seq: candidate.seq, scene };
-        self.postMessage(msg);
+        if (candidate.compact) {
+          const output = await layouter.layoutCompact(candidate.compact);
+          const msg: LayoutWorkerResponse = { seq: candidate.seq, output };
+          self.postMessage(msg);
+        } else if (candidate.frontier) {
+          const scene = await layouter.layout(
+            candidate.frontier,
+            candidate.prevScene ?? null,
+          );
+          const msg: LayoutWorkerResponse = { seq: candidate.seq, scene };
+          self.postMessage(msg);
+        }
       } catch (err) {
         const msg: LayoutWorkerResponse = {
           seq: candidate.seq,

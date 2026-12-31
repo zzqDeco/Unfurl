@@ -1,5 +1,10 @@
 import type { FrontierGraph, LayoutScene } from "@unfurl/contracts";
 import type { CompoundIncrementalLayouter } from "@unfurl/layout";
+import {
+  hydrateLayoutScene,
+  toCompactLayoutInput,
+  type CompactLayoutOutput,
+} from "@unfurl/layout/protocol";
 
 export type WorkerSource = Worker | (() => Worker | null) | false;
 
@@ -23,9 +28,10 @@ function makeEmptyScene(frontier: FrontierGraph): LayoutScene {
 /**
  * Bundler-agnostic coalescing layout client.
  * - Uses a caller-provided Web Worker when configured (e.g. `@unfurl/sdk/worker`),
- *   with automatic fallback if Worker creation or messaging fails (e.g. strict CSP).
- * - Works zero-config in Vite, Webpack, Next.js, Rollup, VS Code Webviews, Electron,
- *   and headless Node/Bun runtimes via lazy dynamic `import("@unfurl/layout")`.
+ *   communicating via compact pure-geometry payloads (`CompactLayoutInput` / `CompactLayoutOutput`)
+ *   to avoid cloning `atomicRelations` and `ElementSpec` metadata across Worker IPC.
+ * - Falls back automatically if Worker creation or messaging fails (e.g. strict CSP)
+ *   via lazy dynamic `import("@unfurl/layout")`.
  */
 export class CoalescingLayoutClient {
   private worker: Worker | null = null;
@@ -44,12 +50,13 @@ export class CoalescingLayoutClient {
           this.worker.onmessage = (
             event: MessageEvent<{
               seq: number;
+              output?: CompactLayoutOutput;
               scene?: LayoutScene;
               superseded?: boolean;
               error?: string;
             }>,
           ) => {
-            const { seq, scene, superseded, error } = event.data;
+            const { seq, output, scene, superseded, error } = event.data;
             const entry = this.pending.get(seq);
             if (!entry) return;
             this.pending.delete(seq);
@@ -57,6 +64,8 @@ export class CoalescingLayoutClient {
               entry.resolve(entry.prevScene ?? makeEmptyScene(entry.frontier));
             } else if (error) {
               entry.reject(new Error(error));
+            } else if (output) {
+              entry.resolve(hydrateLayoutScene(entry.frontier, output));
             } else if (scene) {
               entry.resolve(scene);
             }
@@ -112,23 +121,18 @@ export class CoalescingLayoutClient {
     const mySeq = ++this.seq;
     this.latestIssuedSeq = mySeq;
 
-    const cleanFrontier: FrontierGraph = {
-      ...frontier,
-      visibleAnchor: new Map(),
-    };
-
     if (this.worker) {
+      const compact = toCompactLayoutInput(frontier, prevScene);
       const scene = await new Promise<LayoutScene>((resolve, reject) => {
         this.pending.set(mySeq, {
-          frontier: cleanFrontier,
+          frontier,
           prevScene,
           resolve,
           reject,
         });
         this.worker!.postMessage({
           seq: mySeq,
-          frontier: cleanFrontier,
-          prevScene,
+          compact,
         });
       });
       return { scene, stale: mySeq !== this.latestIssuedSeq };
@@ -138,13 +142,13 @@ export class CoalescingLayoutClient {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     if (mySeq !== this.latestIssuedSeq) {
       return {
-        scene: prevScene ?? makeEmptyScene(cleanFrontier),
+        scene: prevScene ?? makeEmptyScene(frontier),
         stale: true,
       };
     }
 
     const layouter = await this.getFallbackLayouter();
-    const scene = await layouter.layout(cleanFrontier, prevScene);
+    const scene = await layouter.layout(frontier, prevScene);
     return { scene, stale: mySeq !== this.latestIssuedSeq };
   }
 

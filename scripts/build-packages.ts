@@ -276,6 +276,9 @@ async function buildSdkPackage(version: string, tempDir: string): Promise<string
       "@unfurl/projection": [join(PACKAGES_ROOT, "projection/src/index.ts")],
       "@unfurl/layout": [join(PACKAGES_ROOT, "layout/src/index.ts")],
       "@unfurl/layout/camera": [join(PACKAGES_ROOT, "layout/src/anchor-pin.ts")],
+      "@unfurl/layout/protocol": [
+        join(PACKAGES_ROOT, "layout/src/compact-protocol.ts"),
+      ],
       "@unfurl/renderer": [join(PACKAGES_ROOT, "renderer/src/index.ts")],
       "@unfurl/renderer/core": [join(PACKAGES_ROOT, "renderer/src/core/index.ts")],
     },
@@ -287,6 +290,7 @@ async function buildSdkPackage(version: string, tempDir: string): Promise<string
     "@unfurl/projection": join(typesDir, "projection/src/index.js"),
     "@unfurl/layout": join(typesDir, "layout/src/index.js"),
     "@unfurl/layout/camera": join(typesDir, "layout/src/anchor-pin.js"),
+    "@unfurl/layout/protocol": join(typesDir, "layout/src/compact-protocol.js"),
     "@unfurl/renderer": join(typesDir, "renderer/src/index.js"),
     "@unfurl/renderer/core": join(typesDir, "renderer/src/core/index.js"),
   });

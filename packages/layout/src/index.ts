@@ -5,6 +5,18 @@ export {
   type ViewportSize,
 } from "./anchor-pin.ts";
 
+export {
+  hydrateLayoutScene,
+  toCompactLayoutInput,
+  type CompactLayoutEdgeInput,
+  type CompactLayoutEdgeOutput,
+  type CompactLayoutInput,
+  type CompactLayoutNodeInput,
+  type CompactLayoutNodeOutput,
+  type CompactLayoutOutput,
+  type CompactPrevNodeGeometry,
+} from "./compact-protocol.ts";
+
 export { CompoundIncrementalLayouter } from "./layouter.ts";
 
 export {

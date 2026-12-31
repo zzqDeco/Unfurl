@@ -247,6 +247,7 @@ function drawShapeGlyph(
 }
 
 const MAX_TEXT_CACHE_ENTRIES = 4096;
+const MAX_GRID_PATTERN_ENTRIES = 64;
 
 export class Canvas2DPainter {
   private themeMode: CanvasThemeMode = "dark";
@@ -256,6 +257,7 @@ export class Canvas2DPainter {
     string,
     { readonly truncated: string; readonly width: number }
   >();
+  private readonly gridPatternCache = new Map<string, CanvasPattern | null>();
 
   setTheme(mode: CanvasThemeMode): void {
     this.themeMode = mode;
@@ -329,7 +331,7 @@ export class Canvas2DPainter {
     ctx.fillStyle = palette.background;
     ctx.fillRect(0, 0, viewportWidth, viewportHeight);
 
-    // 2. Whisper-subtle architectural dot grid
+    // 2. Whisper-subtle architectural dot grid (cached CanvasPattern tile)
     this.drawGrid(
       ctx,
       palette,
@@ -338,6 +340,7 @@ export class Canvas2DPainter {
       camera.zoom,
       viewportWidth,
       viewportHeight,
+      dpr,
     );
 
     // 3. World camera transform
@@ -378,6 +381,50 @@ export class Canvas2DPainter {
     ctx.restore();
   }
 
+  private getOrCreateGridPattern(
+    ctx: CanvasRenderingContext2D,
+    dotColor: string,
+    tilePx: number,
+    dotPx: number,
+  ): CanvasPattern | null {
+    if (
+      typeof ctx.createPattern !== "function" ||
+      typeof DOMMatrix === "undefined"
+    ) {
+      return null;
+    }
+    const key = `${dotColor}\0${tilePx}`;
+    const cached = this.gridPatternCache.get(key);
+    if (cached !== undefined) return cached;
+
+    let tile: OffscreenCanvas | HTMLCanvasElement | null = null;
+    if (typeof OffscreenCanvas !== "undefined") {
+      tile = new OffscreenCanvas(tilePx, tilePx);
+    } else if (typeof document !== "undefined") {
+      const el = document.createElement("canvas");
+      el.width = tilePx;
+      el.height = tilePx;
+      tile = el;
+    }
+    if (!tile) return null;
+
+    const tileCtx = tile.getContext("2d") as
+      | CanvasRenderingContext2D
+      | OffscreenCanvasRenderingContext2D
+      | null;
+    if (!tileCtx) return null;
+
+    tileCtx.fillStyle = dotColor;
+    tileCtx.fillRect(0, 0, dotPx, dotPx);
+
+    const pattern = ctx.createPattern(tile as CanvasImageSource, "repeat");
+    if (this.gridPatternCache.size >= MAX_GRID_PATTERN_ENTRIES) {
+      this.gridPatternCache.clear();
+    }
+    this.gridPatternCache.set(key, pattern);
+    return pattern;
+  }
+
   private drawGrid(
     ctx: CanvasRenderingContext2D,
     palette: CanvasPalette,
@@ -386,6 +433,7 @@ export class Canvas2DPainter {
     zoom: number,
     vw: number,
     vh: number,
+    dpr: number,
   ): void {
     const baseStep = zoom < 0.25 ? 112 : zoom < 0.55 ? 56 : 28;
     let step = baseStep * zoom;
@@ -396,6 +444,24 @@ export class Canvas2DPainter {
 
     const offsetX = ((panX % step) + step) % step;
     const offsetY = ((panY % step) + step) % step;
+
+    const tilePx = Math.max(12, Math.round(step * Math.max(1, dpr)));
+    const scale = step / tilePx;
+    const dotPx = Math.max(1, 1.25 / scale);
+    const pattern = this.getOrCreateGridPattern(
+      ctx,
+      palette.gridDot,
+      tilePx,
+      dotPx,
+    );
+    if (pattern && typeof pattern.setTransform === "function") {
+      pattern.setTransform(
+        new DOMMatrix().translate(offsetX, offsetY).scale(scale, scale),
+      );
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, vw, vh);
+      return;
+    }
 
     ctx.fillStyle = palette.gridDot;
     const dotSize = 1.25;
@@ -529,21 +595,24 @@ export class Canvas2DPainter {
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    // Light mode gets whisper-soft elevation; dark mode relies strictly on crisp hairline contrast
+    // Zero-blur crisp architectural offset elevation in light mode (eliminates per-card Gaussian shadowBlur cost)
+    const shape = el.style.shape;
     if (lod === 0 && palette.mode === "light") {
-      ctx.shadowColor = "rgba(15, 23, 42, 0.05)";
-      ctx.shadowBlur = node.isSelected ? 14 : 6;
-      ctx.shadowOffsetY = 2;
+      roundRectPath(
+        ctx,
+        rect.x,
+        rect.y + (node.isSelected ? 2 : 1.25),
+        rect.width,
+        rect.height,
+        UNFURL_RADII.md,
+      );
+      ctx.fillStyle = palette.gridDot;
+      ctx.fill();
     }
 
-    const shape = el.style.shape;
     roundRectPath(ctx, rect.x, rect.y, rect.width, rect.height, UNFURL_RADII.md);
     ctx.fillStyle = tone.fill;
     ctx.fill();
-
-    ctx.shadowColor = "transparent";
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
 
     if (sem.dashed || el.style.border === "dashed") {
       ctx.setLineDash([5, 4]);

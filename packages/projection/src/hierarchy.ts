@@ -1,10 +1,19 @@
 import type { ArchModel, ElementSpec, Fqn } from "@unfurl/contracts";
+import { compareCodeUnit, getArchModelIndex } from "./model-index.ts";
 
 /**
  * Returns strict ancestors ordered from immediate parent up to root.
- * Cycle-safe with zero heap allocations for normal trees (depth <= 64).
+ * Uses precomputed Euler-indexed ancestor chains when acyclic, and falls back to
+ * cycle-safe traversal for cyclic/malformed models. Always returns a fresh copy
+ * so callers may safely `.reverse()` in place.
  */
 export function getStrictAncestors(model: ArchModel, id: Fqn): Fqn[] {
+  const idx = getArchModelIndex(model);
+  if (idx.isAcyclicForest) {
+    const entry = idx.nodes.get(id);
+    return entry ? entry.ancestorsBottomUp.slice() : [];
+  }
+
   const ancestors: Fqn[] = [];
   let cursor = model.elements[id]?.parentId ?? null;
   let hops = 0;
@@ -25,14 +34,34 @@ export function getStrictAncestors(model: ArchModel, id: Fqn): Fqn[] {
 }
 
 /**
+ * Returns the 0-based nesting depth of `id` in O(1) for acyclic models.
+ */
+export function getElementDepth(model: ArchModel, id: Fqn): number {
+  const idx = getArchModelIndex(model);
+  if (idx.isAcyclicForest) {
+    return idx.nodes.get(id)?.depth ?? 0;
+  }
+  return getStrictAncestors(model, id).length;
+}
+
+/**
  * Returns true iff `ancestorId` is a strict ancestor of `nodeId`.
- * Cycle-safe with zero heap allocations for normal trees (depth <= 64).
+ * Runs in O(1) via DFS Euler intervals for acyclic models and falls back to
+ * cycle-safe parent traversal for cyclic/malformed graphs.
  */
 export function isStrictAncestor(
   model: ArchModel,
   ancestorId: Fqn,
   nodeId: Fqn,
 ): boolean {
+  const idx = getArchModelIndex(model);
+  if (idx.isAcyclicForest) {
+    const anc = idx.nodes.get(ancestorId);
+    const node = idx.nodes.get(nodeId);
+    if (!anc || !node) return false;
+    return anc.tin < node.tin && node.tin <= anc.tout;
+  }
+
   let cursor = model.elements[nodeId]?.parentId ?? null;
   let hops = 0;
   let visited: Set<Fqn> | null = null;
@@ -89,8 +118,9 @@ export function collectDescendantIds(
 ): Fqn[] {
   const result: Fqn[] = [];
   const queue: Fqn[] = [...(model.elements[id]?.childIds ?? [])];
-  while (queue.length > 0 && result.length < maxLimit) {
-    const next = queue.shift()!;
+  let head = 0;
+  while (head < queue.length && result.length < maxLimit) {
+    const next = queue[head++]!;
     result.push(next);
     const children = model.elements[next]?.childIds;
     if (children && children.length > 0) {
@@ -113,35 +143,50 @@ export function searchArchElements(
   rawQuery: string,
   limit = 20,
 ): ElementSearchResult[] {
+  const idx = getArchModelIndex(model);
+  const entries = idx.searchEntries;
   const q = rawQuery.trim().toLowerCase();
+
+  // O(limit) fast path for initial empty query (entries are pre-sorted shallowest-first)
+  if (q.length === 0) {
+    const count = Math.min(limit, entries.length);
+    const out: ElementSearchResult[] = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const e = entries[i]!;
+      out[i] = {
+        element: e.element,
+        breadcrumb: e.breadcrumb,
+        score: 100 - e.depth * 10,
+      };
+    }
+    return out;
+  }
+
   const results: ElementSearchResult[] = [];
+  const dottedQ = `.${q}`;
 
-  for (const el of Object.values(model.elements)) {
-    const titleLower = el.title.toLowerCase();
-    const idLower = el.id.toLowerCase();
-    const techLower = (el.technology ?? "").toLowerCase();
-    const kindLower = el.kind.toLowerCase();
-    const tagsLower = el.tags.join(" ").toLowerCase();
-
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
     let score = 0;
-    if (q.length === 0) {
-      // Show shallower elements first when query is empty
-      score = 100 - getStrictAncestors(model, el.id).length * 10;
-    } else if (titleLower === q || idLower === q) {
+
+    if (e.titleLower === q || e.idLower === q) {
       score = 1000;
-    } else if (titleLower.startsWith(q)) {
+    } else if (e.titleLower.startsWith(q)) {
       score = 800;
-    } else if (idLower.endsWith(`.${q}`) || idLower.startsWith(q)) {
+    } else if (e.idLower.endsWith(dottedQ) || e.idLower.startsWith(q)) {
       score = 720;
-    } else if (titleLower.includes(q)) {
+    } else if (e.titleLower.includes(q)) {
       score = 600;
-    } else if (idLower.includes(q)) {
+    } else if (e.idLower.includes(q)) {
       score = 520;
-    } else if (techLower.includes(q) || kindLower.includes(q) || tagsLower.includes(q)) {
+    } else if (
+      e.techLower.includes(q) ||
+      e.kindLower.includes(q) ||
+      (e.tagsLower.length > 0 && e.tagsLower.includes(q))
+    ) {
       score = 400;
     } else {
-      // Subsequence fuzzy match on title + id
-      const haystack = `${titleLower} ${idLower}`;
+      const haystack = e.haystack;
       let qi = 0;
       for (let hi = 0; hi < haystack.length && qi < q.length; hi++) {
         if (haystack[hi] === q[qi]) qi++;
@@ -152,17 +197,17 @@ export function searchArchElements(
     }
 
     if (score > 0) {
-      const ancTitles = getStrictAncestors(model, el.id)
-        .reverse()
-        .map((ancId) => model.elements[ancId]?.title ?? ancId);
       results.push({
-        element: el,
-        breadcrumb: ancTitles.length > 0 ? ancTitles.join(" / ") : "Root",
+        element: e.element,
+        breadcrumb: e.breadcrumb,
         score,
       });
     }
   }
 
-  results.sort((a, b) => b.score - a.score || a.element.id.localeCompare(b.element.id));
+  results.sort(
+    (a, b) =>
+      b.score - a.score || compareCodeUnit(a.element.id, b.element.id),
+  );
   return results.slice(0, limit);
 }

@@ -7,6 +7,7 @@ import type {
   ProjectedEdge,
   Rect,
 } from "@unfurl/contracts";
+import RBush, { type BBox } from "rbush";
 import {
   computeEdgeLabelAnchor,
   normalizeOrthogonalPolyline,
@@ -33,6 +34,10 @@ export interface LabelLayoutEdgeInput {
   readonly isHovered?: boolean;
   readonly isSelected?: boolean;
   readonly isExiting?: boolean;
+  /** Optional precomputed candidate anchors to avoid regenerating per solve. */
+  readonly candidates?: readonly Point[];
+  /** Set true when `points` is already normalized via `normalizeOrthogonalPolyline`. */
+  readonly alreadyNormalized?: boolean;
 }
 
 export interface ResolvedEdgeLabel {
@@ -40,6 +45,10 @@ export interface ResolvedEdgeLabel {
   readonly anchor: Point;
   readonly text: string;
   readonly box: Rect | null;
+}
+
+function compareCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /**
@@ -96,8 +105,13 @@ export function truncateLabelUnits(
  * of an orthogonal polyline (`0.50` center first, then staggered fractions `0.33 / 0.67 / 0.20 / 0.80`
  * and secondary segments) so parallel edges can slide past each other and past card borders.
  */
-export function generateEdgeLabelCandidates(points: readonly Point[]): Point[] {
-  const normalized = normalizeOrthogonalPolyline(points);
+export function generateEdgeLabelCandidates(
+  points: readonly Point[],
+  alreadyNormalized = false,
+): Point[] {
+  const normalized = alreadyNormalized
+    ? points
+    : normalizeOrthogonalPolyline(points);
   if (normalized.length < 2) {
     return [computeEdgeLabelAnchor(points)];
   }
@@ -173,24 +187,22 @@ export function generateEdgeLabelCandidates(points: readonly Point[]): Point[] {
 
   const deduped: Point[] = [];
   for (const cand of rawCandidates) {
-    const tooClose = deduped.some(
-      (existing) => Math.hypot(existing.x - cand.x, existing.y - cand.y) < 10,
-    );
+    let tooClose = false;
+    for (let i = 0; i < deduped.length; i++) {
+      const existing = deduped[i]!;
+      const dx = existing.x - cand.x;
+      const dy = existing.y - cand.y;
+      if (dx * dx + dy * dy < 100) {
+        tooClose = true;
+        break;
+      }
+    }
     if (!tooClose) {
       deduped.push(cand);
     }
   }
 
   return deduped.length > 0 ? deduped : [computeEdgeLabelAnchor(normalized)];
-}
-
-function rectsOverlap(a: Rect, b: Rect): boolean {
-  return (
-    a.x < b.x + b.width &&
-    a.x + a.width > b.x &&
-    a.y < b.y + b.height &&
-    a.y + a.height > b.y
-  );
 }
 
 function makeCenteredBox(
@@ -208,6 +220,37 @@ function makeCenteredBox(
   };
 }
 
+function toBBox(box: Rect): BBox {
+  return {
+    minX: box.x,
+    minY: box.y,
+    maxX: box.x + box.width,
+    maxY: box.y + box.height,
+  };
+}
+
+/**
+ * Zero-allocation strict interior overlap query matching `<` / `>` AABB semantics
+ * (touching borders do not trigger a false collision).
+ */
+function collidesStrict(
+  tree: RBush<BBox>,
+  scratch: BBox,
+  box: Rect,
+): boolean {
+  const eps = 1e-4;
+  const minX = box.x + eps;
+  const minY = box.y + eps;
+  const maxX = box.x + box.width - eps;
+  const maxY = box.y + box.height - eps;
+  if (minX >= maxX || minY >= maxY) return false;
+  scratch.minX = minX;
+  scratch.minY = minY;
+  scratch.maxX = maxX;
+  scratch.maxY = maxY;
+  return tree.collides(scratch);
+}
+
 function totalPolylineLength(points: readonly Point[]): number {
   let sum = 0;
   for (let i = 1; i < points.length; i++) {
@@ -220,37 +263,140 @@ function totalPolylineLength(points: readonly Point[]): number {
 }
 
 /**
+ * Projects active node cards and container headers into RBush-ready obstacle boxes.
+ */
+export function buildLabelObstacleBoxes(
+  nodes: readonly LabelObstacleNode[],
+): BBox[] {
+  const obstacles: BBox[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (node.isExiting || node.opacity < 0.15) continue;
+    const r = node.rect;
+    if (node.mode === "container") {
+      const hdrH = Math.min(r.height, Math.max(28, node.headerHeight + 4));
+      obstacles.push({
+        minX: r.x,
+        minY: r.y,
+        maxX: r.x + r.width,
+        maxY: r.y + hdrH,
+      });
+    } else {
+      obstacles.push({
+        minX: r.x - 5,
+        minY: r.y - 4,
+        maxX: r.x + r.width + 5,
+        maxY: r.y + r.height + 4,
+      });
+    }
+  }
+  return obstacles;
+}
+
+export function buildLabelObstacleTree(
+  nodes: readonly LabelObstacleNode[],
+): RBush<BBox> {
+  const tree = new RBush<BBox>();
+  tree.load(buildLabelObstacleBoxes(nodes));
+  return tree;
+}
+
+/**
+ * Resolves a single hovered or selected edge's elevated full pill in O(K log N)
+ * against a prebuilt obstacle RBush without re-solving resting edges across the graph.
+ */
+export function resolveActiveEdgeLabel(
+  obstacleTree: RBush<BBox>,
+  item: LabelLayoutEdgeInput,
+  zoom: number,
+  precomputedCandidates?: readonly Point[],
+): ResolvedEdgeLabel {
+  const fallbackAnchor =
+    precomputedCandidates && precomputedCandidates.length > 0
+      ? precomputedCandidates[0]!
+      : computeEdgeLabelAnchor(item.points);
+
+  if (
+    zoom < 0.18 ||
+    item.isExiting ||
+    item.opacity < 0.15 ||
+    item.points.length < 2
+  ) {
+    return {
+      mode: "hidden",
+      anchor: fallbackAnchor,
+      text: "",
+      box: null,
+    };
+  }
+
+  const formatted = formatEdgeDisplayLabel(
+    item.edge.primaryLabel,
+    item.edge.count,
+  );
+  if (formatted.length === 0) {
+    return {
+      mode: "hidden",
+      anchor: fallbackAnchor,
+      text: "",
+      box: null,
+    };
+  }
+
+  const candidates =
+    precomputedCandidates && precomputedCandidates.length > 0
+      ? precomputedCandidates
+      : item.candidates && item.candidates.length > 0
+        ? item.candidates
+        : generateEdgeLabelCandidates(
+            item.points,
+            Boolean(item.alreadyNormalized),
+          );
+
+  const { text, widthPx } = truncateLabelUnits(formatted, ACTIVE_MAX_TEXT_PX);
+  const boxW = widthPx + 18;
+  const boxH = 22;
+  const scratch: BBox = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+
+  let chosenAnchor = candidates[0]!;
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i]!;
+    const testBox = makeCenteredBox(cand, boxW, boxH, 2, 2);
+    if (!collidesStrict(obstacleTree, scratch, testBox)) {
+      chosenAnchor = cand;
+      break;
+    }
+  }
+
+  return {
+    mode: "full",
+    anchor: chosenAnchor,
+    text,
+    box: makeCenteredBox(chosenAnchor, boxW, boxH, 0, 0),
+  };
+}
+
+/**
  * Deterministic 2D edge-label placement & progressive-degradation solver.
- * Guarantees resting edge labels never overlap node cards, container headers, or
- * higher-priority edge labels; degrades tight bundled edges to compact `×N` badges
- * and suppresses crowded unbundled resting text until hovered or selected.
+ * Uses RBush spatial indexing for O(E * K * log(N + E)) collision rejection so
+ * resting edge labels never overlap node cards, container headers, or higher-priority
+ * labels; degrades tight bundled edges to compact `×N` badges and suppresses crowded
+ * unbundled resting text until hovered or selected.
  */
 export function layoutEdgeLabels(
   nodes: readonly LabelObstacleNode[],
   edges: readonly LabelLayoutEdgeInput[],
   lod: LodTier,
   zoom: number,
+  prebuiltObstacleTree?: RBush<BBox>,
 ): Map<string, ResolvedEdgeLabel> {
   const result = new Map<string, ResolvedEdgeLabel>();
   if (edges.length === 0) return result;
 
-  // 1. Register non-negotiable obstacle rects (cards + container headers)
-  const obstacles: Rect[] = [];
-  for (const node of nodes) {
-    if (node.isExiting || node.opacity < 0.15) continue;
-    const r = node.rect;
-    if (node.mode === "container") {
-      const hdrH = Math.min(r.height, Math.max(28, node.headerHeight + 4));
-      obstacles.push({ x: r.x, y: r.y, width: r.width, height: hdrH });
-    } else {
-      obstacles.push({
-        x: r.x - 5,
-        y: r.y - 4,
-        width: r.width + 10,
-        height: r.height + 8,
-      });
-    }
-  }
+  // 1. Register non-negotiable obstacle rects (cards + container headers) in RBush
+  const obstacleTree = prebuiltObstacleTree ?? buildLabelObstacleTree(nodes);
+  const placedTree = new RBush<BBox>();
+  const queryScratch: BBox = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
 
   interface CandidateEdgeTask {
     readonly input: LabelLayoutEdgeInput;
@@ -264,8 +410,12 @@ export function layoutEdgeLabels(
 
   const eligible: CandidateEdgeTask[] = [];
 
-  for (const item of edges) {
-    const fallbackAnchor = computeEdgeLabelAnchor(item.points);
+  for (let i = 0; i < edges.length; i++) {
+    const item = edges[i]!;
+    const fallbackAnchor =
+      item.candidates && item.candidates.length > 0
+        ? item.candidates[0]!
+        : computeEdgeLabelAnchor(item.points);
     if (
       zoom < 0.18 ||
       item.isExiting ||
@@ -297,8 +447,7 @@ export function layoutEdgeLabels(
         (item.edge.diffStatus && item.edge.diffStatus !== "unchanged"),
     );
     const isBundled = item.edge.count > 1;
-    const hasText =
-      isBundled || item.edge.primaryLabel.trim().length > 0;
+    const hasText = isBundled || item.edge.primaryLabel.trim().length > 0;
 
     const lodAllowed =
       isActive ||
@@ -323,9 +472,17 @@ export function layoutEdgeLabels(
           ? 1_000 + Math.min(500, item.edge.count)
           : 100;
 
+    const candidates =
+      item.candidates && item.candidates.length > 0
+        ? item.candidates
+        : generateEdgeLabelCandidates(
+            item.points,
+            Boolean(item.alreadyNormalized),
+          );
+
     eligible.push({
       input: item,
-      candidates: generateEdgeLabelCandidates(item.points),
+      candidates,
       isActive,
       isHighlighted,
       isBundled,
@@ -337,24 +494,11 @@ export function layoutEdgeLabels(
   eligible.sort((a, b) => {
     if (b.priority !== a.priority) return b.priority - a.priority;
     if (Math.abs(b.polyLen - a.polyLen) > 4) return b.polyLen - a.polyLen;
-    return a.input.id.localeCompare(b.input.id);
+    return compareCodeUnit(a.input.id, b.input.id);
   });
 
-  const placedBoxes: Rect[] = [];
-  const hitsObstacle = (box: Rect): boolean => {
-    for (let i = 0; i < obstacles.length; i++) {
-      if (rectsOverlap(box, obstacles[i]!)) return true;
-    }
-    return false;
-  };
-  const hitsPlaced = (box: Rect): boolean => {
-    for (let i = 0; i < placedBoxes.length; i++) {
-      if (rectsOverlap(box, placedBoxes[i]!)) return true;
-    }
-    return false;
-  };
-
-  for (const task of eligible) {
+  for (let i = 0; i < eligible.length; i++) {
+    const task = eligible[i]!;
     const { input, candidates, isActive, isHighlighted, isBundled } = task;
     const formatted = formatEdgeDisplayLabel(
       input.edge.primaryLabel,
@@ -380,15 +524,16 @@ export function layoutEdgeLabels(
       const boxW = widthPx + 18;
       const boxH = 22;
       let chosenAnchor = candidates[0]!;
-      for (const cand of candidates) {
+      for (let c = 0; c < candidates.length; c++) {
+        const cand = candidates[c]!;
         const testBox = makeCenteredBox(cand, boxW, boxH, 2, 2);
-        if (!hitsObstacle(testBox)) {
+        if (!collidesStrict(obstacleTree, queryScratch, testBox)) {
           chosenAnchor = cand;
           break;
         }
       }
       const finalBox = makeCenteredBox(chosenAnchor, boxW, boxH, 0, 0);
-      placedBoxes.push(makeCenteredBox(chosenAnchor, boxW, boxH, 4, 3));
+      placedTree.insert(toBBox(makeCenteredBox(chosenAnchor, boxW, boxH, 4, 3)));
       result.set(input.id, {
         mode: "full",
         anchor: chosenAnchor,
@@ -408,10 +553,14 @@ export function layoutEdgeLabels(
     const fullH = isPill ? 21 : 17;
 
     let placedFull = false;
-    for (const cand of candidates) {
+    for (let c = 0; c < candidates.length; c++) {
+      const cand = candidates[c]!;
       const padded = makeCenteredBox(cand, fullW, fullH, 4, 3);
-      if (!hitsObstacle(padded) && !hitsPlaced(padded)) {
-        placedBoxes.push(padded);
+      if (
+        !collidesStrict(obstacleTree, queryScratch, padded) &&
+        !collidesStrict(placedTree, queryScratch, padded)
+      ) {
+        placedTree.insert(toBBox(padded));
         result.set(input.id, {
           mode: "full",
           anchor: cand,
@@ -433,10 +582,14 @@ export function layoutEdgeLabels(
       );
       const compactH = 19;
       let placedCompact = false;
-      for (const cand of candidates) {
+      for (let c = 0; c < candidates.length; c++) {
+        const cand = candidates[c]!;
         const padded = makeCenteredBox(cand, compactW, compactH, 3, 2);
-        if (!hitsObstacle(padded) && !hitsPlaced(padded)) {
-          placedBoxes.push(padded);
+        if (
+          !collidesStrict(obstacleTree, queryScratch, padded) &&
+          !collidesStrict(placedTree, queryScratch, padded)
+        ) {
+          placedTree.insert(toBBox(padded));
           result.set(input.id, {
             mode: "compact",
             anchor: cand,

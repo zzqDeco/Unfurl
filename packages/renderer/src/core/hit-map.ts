@@ -30,26 +30,52 @@ export interface HitEdgeInput {
   readonly edge: Pick<ProjectedEdge, "primaryLabel" | "count">;
 }
 
-interface IndexedEntry {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
-  priority: number;
-  depth: number;
-  target: HitTarget;
-  edgePoints?: readonly Point[];
-  labelAnchor?: Point;
-  labelBox?: Rect | null;
-  hasLabel?: boolean;
+interface IndexedRectEntry {
+  readonly kind: "rect";
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly priority: number;
+  readonly depth: number;
+  readonly target: HitTarget;
 }
 
+interface IndexedSegmentEntry {
+  readonly kind: "edge-segment";
+  readonly minX: number;
+  readonly minY: number;
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly priority: number;
+  readonly depth: number;
+  readonly target: HitTarget;
+  readonly segA: Point;
+  readonly segB: Point;
+}
+
+type IndexedEntry = IndexedRectEntry | IndexedSegmentEntry;
+
+/**
+ * Resolution-independent RBush spatial hit map indexing node actions, cards, containers,
+ * edge label capsules, and individual edge segments (eliminating spanning-edge AABB bloat).
+ */
 export class SpatialHitMap {
   private readonly tree = new RBush<IndexedEntry>();
   private rebuildCount = 0;
+  private lastPickCandidateCount = 0;
+  private beforePick?: () => void;
+
+  setBeforePick(fn: (() => void) | undefined): void {
+    this.beforePick = fn;
+  }
 
   getRebuildCount(): number {
     return this.rebuildCount;
+  }
+
+  getLastPickCandidateCount(): number {
+    return this.lastPickCandidateCount;
   }
 
   rebuild(
@@ -60,12 +86,15 @@ export class SpatialHitMap {
     this.tree.clear();
     const entries: IndexedEntry[] = [];
 
-    for (const node of nodes) {
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i]!;
       if (node.isExiting || node.opacity < 0.15) continue;
 
       // Priority 40: interactive node action buttons (unfurl badge, refurl -, enter-scope)
-      for (const act of node.actions) {
+      for (let a = 0; a < node.actions.length; a++) {
+        const act = node.actions[a]!;
         entries.push({
+          kind: "rect",
           minX: act.rect.x,
           minY: act.rect.y,
           maxX: act.rect.x + act.rect.width,
@@ -83,6 +112,7 @@ export class SpatialHitMap {
       if (node.mode === "container") {
         // Priority 10: container body (lowest priority so inner cards and edges win)
         entries.push({
+          kind: "rect",
           minX: node.rect.x,
           minY: node.rect.y,
           maxX: node.rect.x + node.rect.width,
@@ -94,6 +124,7 @@ export class SpatialHitMap {
       } else {
         // Priority 30: leaf or collapsed card
         entries.push({
+          kind: "rect",
           minX: node.rect.x,
           minY: node.rect.y,
           maxX: node.rect.x + node.rect.width,
@@ -105,61 +136,74 @@ export class SpatialHitMap {
       }
     }
 
-    // Priority 25: edge label capsules & polylines (wins over container background, yields to cards)
-    for (const edge of edges) {
+    // Priority 25: segment-level edge hit boxes & dedicated label capsules
+    // (wins over container background, yields to cards)
+    for (let i = 0; i < edges.length; i++) {
+      const edge = edges[i]!;
       if (edge.isExiting || edge.opacity < 0.15 || edge.points.length < 2) {
         continue;
       }
-      let minX = Number.POSITIVE_INFINITY;
-      let minY = Number.POSITIVE_INFINITY;
-      let maxX = Number.NEGATIVE_INFINITY;
-      let maxY = Number.NEGATIVE_INFINITY;
-      for (const p of edge.points) {
-        minX = Math.min(minX, p.x);
-        minY = Math.min(minY, p.y);
-        maxX = Math.max(maxX, p.x);
-        maxY = Math.max(maxY, p.y);
-      }
+
+      const target: HitTarget = { type: "edge", edgeId: edge.id };
+
+      // 1. Dedicated edge label capsule entry (exact rect check)
       const hasLabel =
         edge.labelBox !== undefined
           ? edge.labelBox !== null
           : edge.edge.primaryLabel.length > 0 || edge.edge.count > 1;
-      if (edge.labelBox) {
-        minX = Math.min(minX, edge.labelBox.x) - 10;
-        minY = Math.min(minY, edge.labelBox.y) - 10;
-        maxX = Math.max(maxX, edge.labelBox.x + edge.labelBox.width) + 10;
-        maxY = Math.max(maxY, edge.labelBox.y + edge.labelBox.height) + 10;
-      } else if (hasLabel) {
-        minX = Math.min(minX, edge.labelAnchor.x - 56) - 10;
-        minY = Math.min(minY, edge.labelAnchor.y - 16) - 10;
-        maxX = Math.max(maxX, edge.labelAnchor.x + 56) + 10;
-        maxY = Math.max(maxY, edge.labelAnchor.y + 16) + 10;
-      } else {
-        minX -= 10;
-        minY -= 10;
-        maxX += 10;
-        maxY += 10;
+      if (hasLabel) {
+        if (edge.labelBox) {
+          const lb = edge.labelBox;
+          entries.push({
+            kind: "rect",
+            minX: lb.x - 4,
+            minY: lb.y - 4,
+            maxX: lb.x + lb.width + 4,
+            maxY: lb.y + lb.height + 4,
+            priority: 25,
+            depth: 0,
+            target,
+          });
+        } else {
+          entries.push({
+            kind: "rect",
+            minX: edge.labelAnchor.x - 52,
+            minY: edge.labelAnchor.y - 14,
+            maxX: edge.labelAnchor.x + 52,
+            maxY: edge.labelAnchor.y + 14,
+            priority: 25,
+            depth: 0,
+            target,
+          });
+        }
       }
 
-      entries.push({
-        minX,
-        minY,
-        maxX,
-        maxY,
-        priority: 25,
-        depth: 0,
-        target: { type: "edge", edgeId: edge.id },
-        edgePoints: edge.points,
-        labelAnchor: edge.labelAnchor,
-        labelBox: edge.labelBox,
-        hasLabel,
-      });
+      // 2. Tight per-segment AABB entries so long cross-canvas L-bends never pollute interior queries
+      const pts = edge.points;
+      for (let s = 1; s < pts.length; s++) {
+        const a = pts[s - 1]!;
+        const b = pts[s]!;
+        entries.push({
+          kind: "edge-segment",
+          minX: a.x < b.x ? a.x : b.x,
+          minY: a.y < b.y ? a.y : b.y,
+          maxX: a.x > b.x ? a.x : b.x,
+          maxY: a.y > b.y ? a.y : b.y,
+          priority: 25,
+          depth: 0,
+          target,
+          segA: a,
+          segB: b,
+        });
+      }
     }
 
     this.tree.load(entries);
   }
 
   pick(worldX: number, worldY: number, zoom: number): HitTarget | null {
+    this.beforePick?.();
+
     const pad = Math.max(6, 10 / Math.max(zoom, 0.1));
     const candidates = this.tree.search({
       minX: worldX - pad,
@@ -167,53 +211,33 @@ export class SpatialHitMap {
       maxX: worldX + pad,
       maxY: worldY + pad,
     });
+    this.lastPickCandidateCount = candidates.length;
 
     if (candidates.length === 0) return null;
 
     const pt: Point = { x: worldX, y: worldY };
-    const edgeTolSq = Math.pow(9 / Math.max(zoom, 0.15), 2);
+    const edgeTol = 9 / Math.max(zoom, 0.15);
+    const edgeTolSq = edgeTol * edgeTol;
     let best: IndexedEntry | null = null;
 
-    for (const entry of candidates) {
-      if (entry.target.type === "edge" && entry.edgePoints) {
-        let hitEdge = false;
-        // First check exact label capsule hit around resolved labelBox or fallback labelAnchor
-        if (entry.hasLabel) {
-          if (entry.labelBox) {
-            const lb = entry.labelBox;
-            if (
-              worldX >= lb.x - 4 &&
-              worldX <= lb.x + lb.width + 4 &&
-              worldY >= lb.y - 4 &&
-              worldY <= lb.y + lb.height + 4
-            ) {
-              hitEdge = true;
-            }
-          } else if (entry.labelAnchor) {
-            if (
-              Math.abs(worldX - entry.labelAnchor.x) <= 52 &&
-              Math.abs(worldY - entry.labelAnchor.y) <= 14
-            ) {
-              hitEdge = true;
-            }
-          }
+    for (let i = 0; i < candidates.length; i++) {
+      const entry = candidates[i]!;
+      // Skip candidates that cannot beat current best priority/depth
+      if (
+        best &&
+        (entry.priority < best.priority ||
+          (entry.priority === best.priority && entry.depth <= best.depth))
+      ) {
+        continue;
+      }
+
+      if (entry.kind === "edge-segment") {
+        if (
+          pointToSegmentDistanceSq(pt, entry.segA, entry.segB) > edgeTolSq
+        ) {
+          continue;
         }
-        if (!hitEdge) {
-          for (let i = 1; i < entry.edgePoints.length; i++) {
-            const dSq = pointToSegmentDistanceSq(
-              pt,
-              entry.edgePoints[i - 1]!,
-              entry.edgePoints[i]!,
-            );
-            if (dSq <= edgeTolSq) {
-              hitEdge = true;
-              break;
-            }
-          }
-        }
-        if (!hitEdge) continue;
       } else {
-        // Strict point-in-rect check for nodes, containers, and action buttons
         if (
           worldX < entry.minX ||
           worldX > entry.maxX ||
@@ -224,13 +248,7 @@ export class SpatialHitMap {
         }
       }
 
-      if (
-        !best ||
-        entry.priority > best.priority ||
-        (entry.priority === best.priority && entry.depth > best.depth)
-      ) {
-        best = entry;
-      }
+      best = entry;
     }
 
     return best ? best.target : null;

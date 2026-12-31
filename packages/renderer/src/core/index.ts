@@ -4,17 +4,24 @@ export {
 } from "./animator.ts";
 export {
   ACTIVE_MAX_TEXT_PX,
+  buildLabelObstacleBoxes,
+  buildLabelObstacleTree,
   formatEdgeDisplayLabel,
   generateEdgeLabelCandidates,
   layoutEdgeLabels,
   measureLabelUnits,
+  resolveActiveEdgeLabel,
   RESTING_MAX_TEXT_PX,
   truncateLabelUnits,
   type LabelLayoutEdgeInput,
   type LabelObstacleNode,
   type ResolvedEdgeLabel,
 } from "./edge-label-layout.ts";
-export { SpatialHitMap } from "./hit-map.ts";
+export {
+  SpatialHitMap,
+  type HitEdgeInput,
+  type HitNodeInput,
+} from "./hit-map.ts";
 export { resolveLodTier } from "./lod.ts";
 export {
   computeEdgeLabelAnchor,

@@ -6,7 +6,8 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./camera": "./src/anchor-pin.ts"
+    "./camera": "./src/anchor-pin.ts",
+    "./protocol": "./src/compact-protocol.ts"
   },
   "dependencies": {
     "@unfurl/contracts": "workspace:*",
