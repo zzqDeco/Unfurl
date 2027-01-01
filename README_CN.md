@@ -21,7 +21,7 @@
 
 ```bash
 # 直接全局安装 Node.js 原生兼容 CLI（兼容 npm / pnpm / yarn / bun）：
-npm install -g https://github.com/zzqDeco/Unfurl/releases/download/v0.4.0/zzqdeco-unfurl-cli-0.4.0.tgz
+npm install -g https://github.com/zzqDeco/Unfurl/releases/download/v0.5.0/zzqdeco-unfurl-cli-0.5.0.tgz
 
 # 实时监听官方 LikeC4（.c4）工作区或直接预览 ArchModel JSON：
 unfurl ./examples/ecommerce-platform --port 4321
@@ -47,10 +47,10 @@ bun run dev
 
 ```bash
 # 直接从 GitHub Release 压缩包安装（兼容 npm / pnpm / yarn / bun）：
-npm add https://github.com/zzqDeco/Unfurl/releases/download/v0.4.0/zzqdeco-unfurl-0.4.0.tgz
+npm add https://github.com/zzqDeco/Unfurl/releases/download/v0.5.0/zzqdeco-unfurl-0.5.0.tgz
 
 # 安装 VS Code / Cursor 插件（从 GitHub Release 下载 .vsix）：
-code --install-extension unfurl-vscode-0.4.0.vsix
+code --install-extension unfurl-vscode-0.5.0.vsix
 ```
 
 ```ts
