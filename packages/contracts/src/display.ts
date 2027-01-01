@@ -60,6 +60,20 @@ export interface DisplayEdgeItem {
   readonly edge: ProjectedEdge;
 }
 
+export interface DisplayBoundaryLink {
+  readonly id: string;
+  readonly containerId: Fqn;
+  readonly descendantId: Fqn;
+  readonly direction: "down" | "up";
+  readonly points: readonly Point[];
+  readonly label: string;
+  readonly count: number;
+  readonly isDockedStub: boolean;
+  readonly opacity: number;
+  readonly isSpotlighted: boolean;
+  readonly isHighlighted: boolean;
+}
+
 export interface DisplayMinimapNode {
   readonly id: Fqn;
   readonly mode: FrontierNodeMode;
@@ -78,6 +92,7 @@ export interface DisplayList {
   readonly viewportHeight: number;
   readonly nodes: readonly DisplayNodeItem[];
   readonly edges: readonly DisplayEdgeItem[];
+  readonly boundaryLinks?: readonly DisplayBoundaryLink[];
   readonly worldBounds?: Rect;
   readonly minimapNodes?: readonly DisplayMinimapNode[];
 }

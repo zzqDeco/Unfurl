@@ -67,14 +67,21 @@ async function loadModelForTarget(
     return extractFromInfraManifests(targetPath);
   }
 
-  // Delegate `.c4` compilation to the installed `unfurl` CLI (or local workspace CLI)
-  const localCli = join(workspaceRoot, "apps/cli/src/index.ts");
+  // Delegate `.c4` compilation to the installed `@zzqdeco/unfurl-cli` binary (or local workspace CLI)
+  const localBuiltCli = join(workspaceRoot, "apps/cli/dist/index.js");
+  const localSrcCli = join(workspaceRoot, "apps/cli/src/index.ts");
   const candidates: Array<{ readonly cmd: string; readonly args: string[] }> = [];
-  if (existsSync(localCli)) {
-    candidates.push({ cmd: "bun", args: ["run", localCli, "dump-json", targetPath] });
+  if (existsSync(localBuiltCli)) {
+    candidates.push({ cmd: "node", args: [localBuiltCli, "dump-json", targetPath] });
+  }
+  if (existsSync(localSrcCli)) {
+    candidates.push({ cmd: "bun", args: ["run", localSrcCli, "dump-json", targetPath] });
   }
   candidates.push({ cmd: "unfurl", args: ["dump-json", targetPath] });
-  candidates.push({ cmd: "npx", args: ["--yes", "unfurl", "dump-json", targetPath] });
+  candidates.push({
+    cmd: "npx",
+    args: ["--yes", "--package", "@zzqdeco/unfurl-cli", "unfurl", "dump-json", targetPath],
+  });
 
   let lastErr: unknown = null;
   for (const c of candidates) {

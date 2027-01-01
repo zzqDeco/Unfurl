@@ -128,4 +128,24 @@ describe("@unfurl/c4-loader", () => {
       "cylinder",
     );
   });
+
+  test("preserves distinct storage, bucket, document shapes and border none from official LikeC4 syntax", async () => {
+    const source = `
+      specification {
+        element blob { style { shape storage } }
+        element s3 { style { shape bucket } }
+        element rfc { style { shape document; border none } }
+      }
+      model {
+        disk = blob 'Object Disk'
+        assets = s3 'Media Bucket'
+        spec = rfc 'Design Spec'
+      }
+    `;
+    const model = await loadArchModelFromSource(source);
+    expect(model.elements[asFqn("disk")]?.style.shape).toBe("storage");
+    expect(model.elements[asFqn("assets")]?.style.shape).toBe("bucket");
+    expect(model.elements[asFqn("spec")]?.style.shape).toBe("document");
+    expect(model.elements[asFqn("spec")]?.style.border).toBe("none");
+  });
 });

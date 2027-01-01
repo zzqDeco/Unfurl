@@ -6,8 +6,13 @@ import type {
   Point,
 } from "@unfurl/contracts";
 import {
+  computeBoundaryLinks,
+  countBoundaryRelationsByContainer,
+} from "./boundary-links.ts";
+import {
   formatDiffSummaryBadge,
   getCanvasPalette,
+  resolveElementTone,
   resolveSemanticStroke,
   UNFURL_FONTS,
   type CanvasThemeMode,
@@ -125,6 +130,37 @@ function renderShapeGlyphSvg(
       `<ellipse cx="${fmt(cx)}" cy="${fmt(topY)}" rx="${rx}" ry="${ry}"/>`,
       `<path d="M ${fmt(cx - rx)} ${fmt(topY)} L ${fmt(cx - rx)} ${fmt(botY)} A ${rx} ${ry} 0 0 0 ${fmt(cx + rx)} ${fmt(botY)} L ${fmt(cx + rx)} ${fmt(topY)}"/>`,
       `<path d="M ${fmt(cx - rx)} ${fmt(midY)} A ${rx} ${ry} 0 0 0 ${fmt(cx + rx)} ${fmt(midY)}"/>`,
+      `</g>`,
+    ].join("");
+  }
+  if (shape === "storage") {
+    const rx = 1.8;
+    const ry = 4.1;
+    const leftX = cx - 3.6;
+    const rightX = cx + 3.8;
+    return [
+      `<g fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">`,
+      `<ellipse cx="${fmt(leftX)}" cy="${fmt(cy)}" rx="${rx}" ry="${ry}"/>`,
+      `<path d="M ${fmt(leftX)} ${fmt(cy - ry)} L ${fmt(rightX)} ${fmt(cy - ry)} A ${rx} ${ry} 0 0 1 ${fmt(rightX)} ${fmt(cy + ry)} L ${fmt(leftX)} ${fmt(cy + ry)}"/>`,
+      `<path d="M ${fmt(cx + 0.4)} ${fmt(cy - ry)} A ${rx} ${ry} 0 0 1 ${fmt(cx + 0.4)} ${fmt(cy + ry)}"/>`,
+      `</g>`,
+    ].join("");
+  }
+  if (shape === "bucket") {
+    const topY = cy - 3.4;
+    const botY = cy + 4.4;
+    return [
+      `<g fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">`,
+      `<ellipse cx="${fmt(cx)}" cy="${fmt(topY)}" rx="4.8" ry="1.5"/>`,
+      `<path d="M ${fmt(cx - 4.8)} ${fmt(topY)} L ${fmt(cx - 3.3)} ${fmt(botY)} L ${fmt(cx + 3.3)} ${fmt(botY)} L ${fmt(cx + 4.8)} ${fmt(topY)}"/>`,
+      `</g>`,
+    ].join("");
+  }
+  if (shape === "document") {
+    return [
+      `<g fill="none" stroke="${c}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">`,
+      `<path d="M ${fmt(cx - 4.2)} ${fmt(cy - 5)} L ${fmt(cx + 1.6)} ${fmt(cy - 5)} L ${fmt(cx + 4.2)} ${fmt(cy - 2.4)} L ${fmt(cx + 4.2)} ${fmt(cy + 5)} L ${fmt(cx - 4.2)} ${fmt(cy + 5)} Z"/>`,
+      `<path d="M ${fmt(cx + 1.6)} ${fmt(cy - 5)} L ${fmt(cx + 1.6)} ${fmt(cy - 2.4)} L ${fmt(cx + 4.2)} ${fmt(cy - 2.4)}"/>`,
       `</g>`,
     ].join("");
   }
@@ -247,10 +283,13 @@ export function renderSceneToSvg(
   ];
 
   // 1. Containers back-to-front
+  const boundaryCounts = countBoundaryRelationsByContainer(
+    scene.boundarySelfRelations,
+  );
   for (const node of allNodes) {
     if (node.mode !== "container") continue;
     const f = node.frontier;
-    const tone = palette.tones[f.element.style.color] ?? palette.defaultTone;
+    const tone = resolveElementTone(palette, f.element.style.color);
     const r = node.worldRect;
     const baseAlpha = (f.isSpotlighted ? 1 : 0.14) * (f.diffStatus === "removed" ? 0.68 : 1);
     const strokeSpec = resolveSemanticStroke(
@@ -261,16 +300,34 @@ export function renderSceneToSvg(
       f.diffStatus,
     );
     const hdrY = r.y + Math.min(node.headerHeight, r.height) / 2 + 2;
-    const title = truncateByWidth(f.element.title, Math.max(40, r.width - 76), 7.2);
+    const bCount = boundaryCounts.get(node.id) ?? 0;
+    const title = truncateByWidth(
+      f.element.title,
+      Math.max(40, r.width - (bCount > 0 ? 114 : 76)),
+      7.2,
+    );
     const dashAttr = strokeSpec.dashed ? ` stroke-dasharray="5 4"` : "";
 
-    parts.push(
+    const containerParts: string[] = [
       `<g opacity="${fmt(baseAlpha)}">`,
       `<rect x="${fmt(r.x)}" y="${fmt(r.y)}" width="${fmt(r.width)}" height="${fmt(r.height)}" rx="10" fill="${escapeXml(tone.containerFill)}" stroke="${escapeXml(strokeSpec.color)}" stroke-width="${fmt(strokeSpec.width)}"${dashAttr}/>`,
       `<circle cx="${fmt(r.x + 14)}" cy="${fmt(hdrY)}" r="3" fill="${escapeXml(tone.accent)}"/>`,
       `<text x="${fmt(r.x + 24)}" y="${fmt(hdrY)}" fill="${escapeXml(tone.text)}" font-family="${SANS_FONT}" font-size="12" font-weight="600" dominant-baseline="central">${escapeXml(title)}</text>`,
-      `</g>`,
-    );
+    ];
+    if (bCount > 0) {
+      const badgeTxt = `⤓${bCount}`;
+      const estTitleW = Math.ceil(measureUnits(title) * 7.2);
+      const badgeW = Math.max(24, Math.ceil(badgeTxt.length * 6.8 + 10));
+      const badgeX = r.x + 24 + estTitleW + 8;
+      if (badgeX + badgeW < r.x + r.width - 20) {
+        containerParts.push(
+          `<rect x="${fmt(badgeX)}" y="${fmt(hdrY - 8.5)}" width="${badgeW}" height="17" rx="5" fill="${escapeXml(palette.badgeBg)}"/>`,
+          `<text x="${fmt(badgeX + badgeW / 2)}" y="${fmt(hdrY + 0.5)}" fill="${escapeXml(palette.badgeText)}" font-family="${MONO_FONT}" font-size="10" font-weight="500" text-anchor="middle" dominant-baseline="central">${escapeXml(badgeTxt)}</text>`,
+        );
+      }
+    }
+    containerParts.push(`</g>`);
+    parts.push(containerParts.join(""));
   }
 
   // 2. Edge polylines & open chevron arrowheads
@@ -313,12 +370,45 @@ export function renderSceneToSvg(
     );
   }
 
+  // 2b. Lightweight dashed boundary tethers for ancestor-to-descendant self-relations
+  const boundaryLinks = computeBoundaryLinks(
+    allNodes.map((n) => ({
+      id: n.id,
+      mode: n.mode,
+      rect: n.worldRect,
+      headerHeight: n.headerHeight,
+      opacity: 1,
+      isSpotlighted: n.frontier.isSpotlighted,
+    })),
+    scene.boundarySelfRelations,
+  );
+  for (const link of boundaryLinks) {
+    if (link.points.length < 2) continue;
+    const alpha = link.opacity * (link.isSpotlighted ? 0.62 : 0.12);
+    const start = link.points[0]!;
+    const end = link.points[link.points.length - 1]!;
+    const portPt = link.direction === "down" ? start : end;
+    const pathD = buildRoundedPolylineSvgPath(link.points, 6);
+    const arrowD = buildOpenChevronPath(
+      link.points[link.points.length - 2]!,
+      end,
+      5.4,
+    );
+    parts.push(
+      `<g opacity="${fmt(alpha)}" data-boundary-link="${escapeXml(link.id)}">`,
+      `<path d="${pathD}" fill="none" stroke="${escapeXml(palette.edgeStroke)}" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4"/>`,
+      `<circle cx="${fmt(portPt.x)}" cy="${fmt(portPt.y)}" r="2.6" fill="${escapeXml(palette.background)}" stroke="${escapeXml(palette.edgeStroke)}" stroke-width="1.3"/>`,
+      `<path d="${arrowD}" fill="none" stroke="${escapeXml(palette.edgeStroke)}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`,
+      `</g>`,
+    );
+  }
+
   // 3. Leaf & collapsed cards
   for (const node of allNodes) {
     if (node.mode === "container") continue;
     const f = node.frontier;
     const el = f.element;
-    const tone = palette.tones[el.style.color] ?? palette.defaultTone;
+    const tone = resolveElementTone(palette, el.style.color);
     const r = node.worldRect;
     const alpha = (f.isSpotlighted ? 1 : 0.14) * (f.diffStatus === "removed" ? 0.68 : 1);
     const strokeSpec = resolveSemanticStroke(
@@ -328,13 +418,19 @@ export function renderSceneToSvg(
       f.traceRole,
       f.diffStatus,
     );
+    const hideBorder = el.style.border === "none" && !strokeSpec.active;
     const isDashed = strokeSpec.dashed || el.style.border === "dashed";
     const isDotted = !isDashed && el.style.border === "dotted";
-    const dashAttr = isDashed
-      ? ` stroke-dasharray="5 4"`
-      : isDotted
-        ? ` stroke-dasharray="2 3"`
-        : "";
+    const dashAttr = hideBorder
+      ? ""
+      : isDashed
+        ? ` stroke-dasharray="5 4"`
+        : isDotted
+          ? ` stroke-dasharray="2 3"`
+          : "";
+    const strokeAttr = hideBorder
+      ? `stroke="none"`
+      : `stroke="${escapeXml(strokeSpec.color)}" stroke-width="${fmt(strokeSpec.width)}"${dashAttr}`;
 
     const hasSubline = Boolean(el.description || el.technology);
     const titleY = hasSubline ? r.y + 21 : r.y + r.height / 2;
@@ -349,7 +445,7 @@ export function renderSceneToSvg(
 
     const cardParts: string[] = [
       `<g opacity="${fmt(alpha)}">`,
-      `<rect x="${fmt(r.x)}" y="${fmt(r.y)}" width="${fmt(r.width)}" height="${fmt(r.height)}" rx="8" fill="${escapeXml(tone.fill)}" stroke="${escapeXml(strokeSpec.color)}" stroke-width="${fmt(strokeSpec.width)}"${dashAttr}/>`,
+      `<rect x="${fmt(r.x)}" y="${fmt(r.y)}" width="${fmt(r.width)}" height="${fmt(r.height)}" rx="8" fill="${escapeXml(tone.fill)}" ${strokeAttr}/>`,
       renderShapeGlyphSvg(
         el.style.shape,
         r.x + (isIconShape ? 18 : 15),

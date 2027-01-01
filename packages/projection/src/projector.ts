@@ -193,6 +193,7 @@ export function projectFrontier(
         relation: rel,
         containerId: u,
         descendantId: v,
+        direction: "down",
       });
       continue;
     }
@@ -201,6 +202,7 @@ export function projectFrontier(
         relation: rel,
         containerId: v,
         descendantId: u,
+        direction: "up",
       });
       continue;
     }

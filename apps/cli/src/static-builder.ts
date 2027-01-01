@@ -160,13 +160,28 @@ interface DynamicBundlerApi {
   }>;
 }
 
+export function resolveStandaloneRuntimeDir(): string {
+  const candidates = [
+    join(SELF_DIR, "standalone"),
+    resolve(SELF_DIR, "../standalone"),
+    resolve(SELF_DIR, "../build/standalone"),
+    resolve(SELF_DIR, "../../cli/build/standalone"),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "standalone-runtime.iife.js"))) {
+      return dir;
+    }
+  }
+  return candidates[candidates.length - 1]!;
+}
+
 async function loadStandaloneRuntimeAssets(): Promise<{
   readonly jsText: string;
   readonly cssText: string;
 }> {
-  const webDistDir = resolveWebDistDir();
-  const prebuiltJs = join(webDistDir, "standalone-runtime.iife.js");
-  const prebuiltCss = join(webDistDir, "standalone-runtime.css");
+  const standaloneDir = resolveStandaloneRuntimeDir();
+  const prebuiltJs = join(standaloneDir, "standalone-runtime.iife.js");
+  const prebuiltCss = join(standaloneDir, "standalone-runtime.css");
 
   if (existsSync(prebuiltJs) && existsSync(prebuiltCss)) {
     return {

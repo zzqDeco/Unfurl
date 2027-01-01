@@ -1,13 +1,16 @@
 import type {
+  DisplayBoundaryLink,
   DisplayEdgeItem,
   DisplayList,
   DisplayNodeItem,
   ElementShape,
+  Fqn,
   LodTier,
   Point,
 } from "@unfurl/contracts";
 import {
   formatDiffSummaryBadge,
+  resolveElementTone,
   resolveSemanticStroke,
   UNFURL_FONTS,
   UNFURL_RADII,
@@ -173,7 +176,7 @@ function drawOpenChevronArrow(
 }
 
 function resolveTone(palette: CanvasPalette, colorKey: string): SemanticTone {
-  return palette.tones[colorKey] ?? palette.defaultTone;
+  return resolveElementTone(palette, colorKey);
 }
 
 function drawShapeGlyph(
@@ -210,6 +213,57 @@ function drawShapeGlyph(
 
     ctx.beginPath();
     ctx.ellipse(cx, midY, rx, ry, 0, Math.PI, 0, true);
+    ctx.stroke();
+  } else if (shape === "storage") {
+    // Horizontal storage drum (distinct from vertical database cylinder)
+    const rx = 1.8;
+    const ry = 4.1;
+    const leftX = cx - 3.6;
+    const rightX = cx + 3.8;
+
+    ctx.beginPath();
+    ctx.ellipse(leftX, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(leftX, cy - ry);
+    ctx.lineTo(rightX, cy - ry);
+    ctx.ellipse(rightX, cy, rx, ry, 0, -Math.PI / 2, Math.PI / 2, false);
+    ctx.lineTo(leftX, cy + ry);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(cx + 0.4, cy, rx, ry, 0, -Math.PI / 2, Math.PI / 2, false);
+    ctx.stroke();
+  } else if (shape === "bucket") {
+    // Tapered cloud object bucket with top rim
+    const topY = cy - 3.4;
+    const botY = cy + 4.4;
+    ctx.beginPath();
+    ctx.ellipse(cx, topY, 4.8, 1.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx - 4.8, topY);
+    ctx.lineTo(cx - 3.3, botY);
+    ctx.lineTo(cx + 3.3, botY);
+    ctx.lineTo(cx + 4.8, topY);
+    ctx.stroke();
+  } else if (shape === "document") {
+    // Folded-corner document outline
+    ctx.beginPath();
+    ctx.moveTo(cx - 4.2, cy - 5.0);
+    ctx.lineTo(cx + 1.6, cy - 5.0);
+    ctx.lineTo(cx + 4.2, cy - 2.4);
+    ctx.lineTo(cx + 4.2, cy + 5.0);
+    ctx.lineTo(cx - 4.2, cy + 5.0);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx + 1.6, cy - 5.0);
+    ctx.lineTo(cx + 1.6, cy - 2.4);
+    ctx.lineTo(cx + 4.2, cy - 2.4);
     ctx.stroke();
   } else if (shape === "person") {
     ctx.beginPath();
@@ -361,15 +415,36 @@ export class Canvas2DPainter {
     ctx.scale(camera.zoom, camera.zoom);
 
     // 4. Compound Containers first (back-to-front)
+    let boundaryCounts: Map<Fqn, number> | null = null;
+    if (displayList.boundaryLinks && displayList.boundaryLinks.length > 0) {
+      boundaryCounts = new Map<Fqn, number>();
+      for (const link of displayList.boundaryLinks) {
+        boundaryCounts.set(
+          link.containerId,
+          (boundaryCounts.get(link.containerId) ?? 0) + link.count,
+        );
+      }
+    }
     for (const node of displayList.nodes) {
       if (node.mode === "container") {
-        this.drawContainer(ctx, palette, node, lod);
+        this.drawContainer(
+          ctx,
+          palette,
+          node,
+          lod,
+          boundaryCounts?.get(node.id) ?? 0,
+        );
       }
     }
 
-    // 5. Edge polylines & arrowheads (below cards)
+    // 5. Edge polylines, boundary tethers & arrowheads (below cards)
     for (const edge of displayList.edges) {
       this.drawEdgePath(ctx, palette, edge);
+    }
+    if (displayList.boundaryLinks && displayList.boundaryLinks.length > 0) {
+      for (const link of displayList.boundaryLinks) {
+        this.drawBoundaryLink(ctx, palette, link);
+      }
     }
 
     // 6. Leaf & Collapsed Cards
@@ -379,7 +454,7 @@ export class Canvas2DPainter {
       }
     }
 
-    // 7. Edge labels (resting first, active hovered/selected on very top)
+    // 7. Edge labels & active boundary link labels (resting first, active on top)
     for (const edge of displayList.edges) {
       if (!edge.isHovered && !edge.isSelected) {
         this.drawEdgeLabel(ctx, palette, edge, lod, camera.zoom);
@@ -388,6 +463,13 @@ export class Canvas2DPainter {
     for (const edge of displayList.edges) {
       if (edge.isHovered || edge.isSelected) {
         this.drawEdgeLabel(ctx, palette, edge, lod, camera.zoom);
+      }
+    }
+    if (displayList.boundaryLinks && displayList.boundaryLinks.length > 0) {
+      for (const link of displayList.boundaryLinks) {
+        if (link.isHighlighted && link.label.length > 0 && camera.zoom >= 0.25) {
+          this.drawBoundaryLinkLabel(ctx, palette, link);
+        }
       }
     }
 
@@ -583,6 +665,7 @@ export class Canvas2DPainter {
     palette: CanvasPalette,
     node: DisplayNodeItem,
     lod: LodTier,
+    boundaryRelCount = 0,
   ): void {
     const tone = resolveTone(palette, node.frontier.element.style.color);
     const { rect } = node;
@@ -636,9 +719,28 @@ export class Canvas2DPainter {
     ctx.fillStyle = tone.text;
     ctx.font = `600 ${lod === 2 ? 14 : 12}px ${SANS_FONT}`;
     ctx.textBaseline = "middle";
-    const titleMaxW = Math.max(40, rect.width - 84);
+    const showBoundaryBadge = boundaryRelCount > 0 && lod <= 1;
+    const titleMaxW = Math.max(40, rect.width - (showBoundaryBadge ? 122 : 84));
     const titleStr = this.cachedTruncate(ctx, node.frontier.element.title, titleMaxW);
     ctx.fillText(titleStr, rect.x + 24, hdrCenterY);
+
+    if (showBoundaryBadge) {
+      const titleW = ctx.measureText(titleStr).width;
+      const badgeTxt = `⤓${boundaryRelCount}`;
+      const badgeW = Math.max(24, Math.ceil(badgeTxt.length * 6.8 + 10));
+      const badgeX = rect.x + 24 + titleW + 8;
+      if (badgeX + badgeW < rect.x + rect.width - 54) {
+        roundRectPath(ctx, badgeX, hdrCenterY - 8.5, badgeW, 17, 5);
+        ctx.fillStyle = palette.badgeBg;
+        ctx.fill();
+        ctx.fillStyle = palette.badgeText;
+        ctx.font = `500 10px ${MONO_FONT}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(badgeTxt, badgeX + badgeW / 2, hdrCenterY + 0.5);
+        ctx.textAlign = "start";
+      }
+    }
 
     // Whisper-quiet top-right controls (borderless by default, soft pill on hover/select)
     if (lod <= 1) {
@@ -718,27 +820,34 @@ export class Canvas2DPainter {
     ctx.fillStyle = tone.fill;
     ctx.fill();
 
-    if (sem.dashed || el.style.border === "dashed") {
-      ctx.setLineDash([5, 4]);
-    } else if (el.style.border === "dotted") {
-      ctx.setLineDash([2, 3]);
+    const shouldStrokeBorder =
+      el.style.border !== "none" ||
+      node.isSelected ||
+      node.isHovered ||
+      sem.active;
+    if (shouldStrokeBorder) {
+      if (sem.dashed || el.style.border === "dashed") {
+        ctx.setLineDash([5, 4]);
+      } else if (el.style.border === "dotted") {
+        ctx.setLineDash([2, 3]);
+      }
+      ctx.lineWidth = node.isSelected
+        ? 1.85
+        : sem.active
+          ? sem.width
+          : node.isHovered
+            ? 1.4
+            : 1;
+      ctx.strokeStyle = node.isSelected
+        ? palette.selectionRing
+        : sem.active
+          ? sem.color
+          : node.isHovered
+            ? palette.hoverRing
+            : tone.stroke;
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
-    ctx.lineWidth = node.isSelected
-      ? 1.85
-      : sem.active
-        ? sem.width
-        : node.isHovered
-          ? 1.4
-          : 1;
-    ctx.strokeStyle = node.isSelected
-      ? palette.selectionRing
-      : sem.active
-        ? sem.color
-        : node.isHovered
-          ? palette.hoverRing
-          : tone.stroke;
-    ctx.stroke();
-    ctx.setLineDash([]);
 
     // Macro LOD 2: clean bold title only
     if (lod === 2) {
@@ -930,6 +1039,98 @@ export class Canvas2DPainter {
       item.points[n - 1]!,
       isActive ? 7.2 : 6.4,
     );
+    ctx.restore();
+  }
+
+  private drawBoundaryLink(
+    ctx: CanvasRenderingContext2D,
+    palette: CanvasPalette,
+    link: DisplayBoundaryLink,
+  ): void {
+    if (link.points.length < 2) return;
+    const alpha =
+      link.opacity *
+      (link.isSpotlighted ? 1 : 0.12) *
+      (link.isHighlighted ? 0.95 : 0.56);
+    const strokeColor = link.isHighlighted
+      ? palette.edgeHighlight
+      : palette.edgeStroke;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = strokeColor;
+    ctx.fillStyle = palette.background;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = link.isHighlighted ? 1.6 : 1.15;
+
+    ctx.setLineDash([4, 4]);
+    drawRoundedPolyline(ctx, link.points, 6);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const start = link.points[0]!;
+    const end = link.points[link.points.length - 1]!;
+    const portPt = link.direction === "down" ? start : end;
+
+    // Hollow boundary-port ring on container wall / dock pin
+    ctx.beginPath();
+    ctx.arc(portPt.x, portPt.y, link.isHighlighted ? 3.1 : 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Open V-chevron arrowhead at target end
+    const n = link.points.length;
+    ctx.lineWidth = link.isHighlighted ? 1.65 : 1.3;
+    drawOpenChevronArrow(
+      ctx,
+      link.points[n - 2]!,
+      link.points[n - 1]!,
+      link.isHighlighted ? 6.2 : 5.4,
+    );
+    ctx.restore();
+  }
+
+  private drawBoundaryLinkLabel(
+    ctx: CanvasRenderingContext2D,
+    palette: CanvasPalette,
+    link: DisplayBoundaryLink,
+  ): void {
+    if (link.points.length < 2) return;
+    const a = link.points[0]!;
+    const b = link.points[link.points.length - 1]!;
+    const midX = (a.x + b.x) * 0.5;
+    const midY = (a.y + b.y) * 0.5;
+
+    ctx.save();
+    ctx.globalAlpha = link.opacity * (link.isSpotlighted ? 0.96 : 0.25);
+    ctx.font = `500 10.5px ${SANS_FONT}`;
+    const { truncated, width: textW } = this.cachedEdgeLabel(
+      ctx,
+      link.label,
+      ACTIVE_MAX_TEXT_PX,
+    );
+    const pillW = textW + 14;
+    const pillH = 20;
+    roundRectPath(
+      ctx,
+      midX - pillW / 2,
+      midY - pillH / 2,
+      pillW,
+      pillH,
+      UNFURL_RADII.sm,
+    );
+    ctx.fillStyle = palette.edgePillBg;
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = palette.edgeHighlight;
+    ctx.stroke();
+    ctx.fillStyle = palette.edgeHighlight;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(truncated, midX, midY + 0.5);
+    ctx.textAlign = "start";
     ctx.restore();
   }
 

@@ -400,6 +400,24 @@ test.describe("Unfurl In-Place Expanding Canvas", () => {
     expect(mmRestored.minimapVisible).toBe(true);
     expect(mmRestored.minimapRect).not.toBeNull();
 
+    // Precision trackpad vertical scroll (deltaX=0, small deltaY=14) pans panY without accidental zoom;
+    // touch-action: none prevents browser scroll/pinch hijack
+    const touchAction = await page
+      .getByTestId("unfurl-canvas")
+      .evaluate((el) => getComputedStyle(el).touchAction);
+    expect(touchAction).toBe("none");
+
+    const camBeforeWheel = (await getState()).camera!;
+    await page.mouse.move(
+      canvasBox!.x + canvasBox!.width * 0.5,
+      canvasBox!.y + canvasBox!.height * 0.5,
+    );
+    await page.mouse.wheel(0, 14);
+    await page.waitForTimeout(80);
+    const camAfterTrackpadPan = (await getState()).camera!;
+    expect(camAfterTrackpadPan.zoom).toBeCloseTo(camBeforeWheel.zoom, 4);
+    expect(camAfterTrackpadPan.panY).toBeLessThan(camBeforeWheel.panY - 5);
+
     await page.keyboard.press("Shift+C");
     await waitForCanvasReady(page);
     expect((await getState()).expandedIds).toEqual([]);

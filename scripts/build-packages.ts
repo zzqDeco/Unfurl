@@ -531,9 +531,15 @@ async function buildCliPackage(version: string): Promise<string> {
   const pkgDir = join(OUT_ROOT, "unfurl-cli");
   const distDir = join(pkgDir, "dist");
   const webDistSrc = join(REPO_ROOT, "apps/web/dist");
+  const standaloneSrc = join(REPO_ROOT, "apps/cli/build/standalone");
   if (!existsSync(join(webDistSrc, "index.html"))) {
     throw new Error(
       `Built web studio not found at '${webDistSrc}'. Run 'bun run build' before 'bun run build:packages'.`,
+    );
+  }
+  if (!existsSync(join(standaloneSrc, "standalone-runtime.iife.js"))) {
+    throw new Error(
+      `Standalone studio runtime not found at '${standaloneSrc}'. Run 'bun run build' before 'bun run build:packages'.`,
     );
   }
   mkdirSync(distDir, { recursive: true });
@@ -572,8 +578,9 @@ async function buildCliPackage(version: string): Promise<string> {
   // Validate only CLI server JS (before copying minified frontend assets into dist/web)
   assertCleanDistribution(distDir);
 
-  // Embed pre-built Web Studio + standalone runtime so `unfurl` works out of the box under pure Node.js
+  // Embed pre-built Web Studio + isolated standalone runtime so `unfurl` works out of the box under pure Node.js
   cpSync(webDistSrc, join(distDir, "web"), { recursive: true });
+  cpSync(standaloneSrc, join(distDir, "standalone"), { recursive: true });
 
   const cliPkg = JSON.parse(
     readFileSync(join(REPO_ROOT, "apps/cli/package.json"), "utf8"),

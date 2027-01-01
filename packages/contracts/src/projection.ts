@@ -95,6 +95,8 @@ export interface BoundarySelfRelation {
   readonly relation: AtomicRelation;
   readonly containerId: Fqn;
   readonly descendantId: Fqn;
+  /** `"down"` = container -> descendant, `"up"` = descendant -> container */
+  readonly direction?: "down" | "up";
 }
 
 export interface FrontierGraph {

@@ -174,11 +174,17 @@ const DARK_PALETTE: CanvasPalette = {
     primary: makeDarkTone("#60A5FA"),
     secondary: makeDarkTone("#2DD4BF"),
     indigo: makeDarkTone("#818CF8"),
+    purple: makeDarkTone("#A78BFA"),
+    violet: makeDarkTone("#A78BFA"),
     sky: makeDarkTone("#38BDF8"),
+    cyan: makeDarkTone("#22D3EE"),
+    teal: makeDarkTone("#2DD4BF"),
     blue: makeDarkTone("#60A5FA"),
     amber: makeDarkTone("#F59E0B"),
+    orange: makeDarkTone("#FB923C"),
     green: makeDarkTone("#34D399"),
     red: makeDarkTone("#FB7185"),
+    pink: makeDarkTone("#F472B6"),
     slate: makeDarkTone("#94A3B8"),
     gray: makeDarkTone("#A1A1AA"),
     muted: makeDarkTone("#6B7280"),
@@ -235,19 +241,47 @@ const LIGHT_PALETTE: CanvasPalette = {
     primary: makeLightTone("#2563EB"),
     secondary: makeLightTone("#0D9488"),
     indigo: makeLightTone("#4F46E5"),
+    purple: makeLightTone("#7C3AED"),
+    violet: makeLightTone("#7C3AED"),
     sky: makeLightTone("#0284C7"),
+    cyan: makeLightTone("#0891B2"),
+    teal: makeLightTone("#0D9488"),
     blue: makeLightTone("#2563EB"),
     amber: makeLightTone("#D97706"),
+    orange: makeLightTone("#EA580C"),
     green: makeLightTone("#059669"),
     red: makeLightTone("#E11D48"),
+    pink: makeLightTone("#DB2777"),
     slate: makeLightTone("#475569"),
     gray: makeLightTone("#52525B"),
     muted: makeLightTone("#71717A"),
   },
 };
 
+const VALID_HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
 export function getCanvasPalette(mode: CanvasThemeMode): CanvasPalette {
   return mode === "light" ? LIGHT_PALETTE : DARK_PALETTE;
+}
+
+/**
+ * Resolves a named LikeC4 color token or valid custom `#RGB` / `#RRGGBB` hex accent
+ * into a theme-appropriate `SemanticTone`.
+ */
+export function resolveElementTone(
+  palette: CanvasPalette,
+  colorKey: string,
+): SemanticTone {
+  const direct = palette.tones[colorKey];
+  if (direct) return direct;
+  const lowered = palette.tones[colorKey.toLowerCase()];
+  if (lowered) return lowered;
+  if (VALID_HEX_COLOR_RE.test(colorKey)) {
+    return palette.mode === "light"
+      ? makeLightTone(colorKey)
+      : makeDarkTone(colorKey);
+  }
+  return palette.defaultTone;
 }
 
 export interface ResolvedSemanticStroke {

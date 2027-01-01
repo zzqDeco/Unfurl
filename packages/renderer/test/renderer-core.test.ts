@@ -5,12 +5,17 @@ import {
   type TransitionLineage,
 } from "@unfurl/contracts";
 import {
+  classifyWheelGesture,
+  computeBoundaryLinks,
   computeEdgeLabelAnchor,
   computeMinimapLayout,
+  computePinchCamera,
   createSpring,
+  createWheelGestureTracker,
   DEFAULT_EDGE_SAMPLES,
   findSpatialNeighbor,
   formatEdgeDisplayLabel,
+  getCanvasPalette,
   isPointInMinimap,
   layoutEdgeLabels,
   MINIMAP_HEIGHT,
@@ -21,6 +26,7 @@ import {
   projectWorldRectToMinimap,
   renderSceneToSvg,
   resamplePolyline,
+  resolveElementTone,
   resolveLodTier,
   retargetSpring,
   SceneAnimator,
@@ -785,5 +791,302 @@ describe("@unfurl/renderer headless core", () => {
       frame.displayList.minimapNodes?.find((n) => n.id === asFqn("pay"))
         ?.isSelected,
     ).toBe(true);
+  });
+
+  test("classifyWheelGesture distinguishes Mac pure-vertical trackpad pan from discrete wheel zoom and computes exact two-finger pinch camera", () => {
+    const tracker = createWheelGestureTracker();
+
+    // 1. Pure-vertical Mac trackpad scroll (deltaX=0, small initial deltaY=8 -> fast momentum flick deltaY=84 16ms later):
+    //    BOTH must remain smooth vertical PAN, never glitching into zoom!
+    const tp1 = classifyWheelGesture(
+      {
+        deltaX: 0,
+        deltaY: 8,
+        deltaMode: 0,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        timestampMs: 1000,
+      },
+      tracker,
+    );
+    expect(tp1).toEqual({ kind: "pan", dx: -0, dy: -8 });
+
+    const tp2 = classifyWheelGesture(
+      {
+        deltaX: 0,
+        deltaY: 84,
+        deltaMode: 0,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        timestampMs: 1016,
+      },
+      tracker,
+    );
+    expect(tp2).toEqual({ kind: "pan", dx: -0, dy: -84 });
+
+    // 2. Cold physical mouse scroll notch (>180ms later, deltaX=0, integer deltaY=-120) -> zoom in
+    const wheelPixel = classifyWheelGesture(
+      {
+        deltaX: 0,
+        deltaY: -120,
+        deltaMode: 0,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        timestampMs: 2000,
+      },
+      tracker,
+    );
+    expect(wheelPixel.kind).toBe("zoom");
+    if (wheelPixel.kind === "zoom") {
+      expect(wheelPixel.factor).toBeGreaterThan(1.1);
+    }
+
+    // 3. Firefox/Windows line-mode mouse wheel (deltaMode=1) -> zoom; Shift+wheel -> horizontal pan
+    const wheelLine = classifyWheelGesture(
+      {
+        deltaX: 0,
+        deltaY: 3,
+        deltaMode: 1,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        timestampMs: 2500,
+      },
+      tracker,
+    );
+    expect(wheelLine.kind).toBe("zoom");
+    if (wheelLine.kind === "zoom") {
+      expect(wheelLine.factor).toBeLessThan(1);
+    }
+
+    const shiftWheel = classifyWheelGesture(
+      {
+        deltaX: 0,
+        deltaY: 100,
+        deltaMode: 0,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: true,
+        timestampMs: 3000,
+      },
+      tracker,
+    );
+    expect(shiftWheel).toEqual({ kind: "pan", dx: -100, dy: 0 });
+
+    // 4. Trackpad pinch (ctrlKey=true, small pixel deltaY=-6) -> responsive zoom in
+    const pinch = classifyWheelGesture(
+      {
+        deltaX: 0,
+        deltaY: -6,
+        deltaMode: 0,
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        timestampMs: 3100,
+      },
+      tracker,
+    );
+    expect(pinch.kind).toBe("zoom");
+    if (pinch.kind === "zoom") {
+      expect(pinch.factor).toBeGreaterThan(1.04);
+    }
+
+    // 5. Two-finger touch pinch doubling distance around (400, 300) pins the world focal point < 0.001px
+    const startCam = { panX: 100, panY: 50, zoom: 0.8 };
+    const worldMidX = (400 - startCam.panX) / startCam.zoom;
+    const worldMidY = (300 - startCam.panY) / startCam.zoom;
+    const pinched = computePinchCamera(
+      { x: 350, y: 300 },
+      { x: 450, y: 300 },
+      { x: 300, y: 300 },
+      { x: 500, y: 300 },
+      startCam,
+      0.08,
+      2.8,
+    );
+    expect(pinched.zoom).toBeCloseTo(1.6, 5);
+    expect(worldMidX * pinched.zoom + pinched.panX).toBeCloseTo(400, 3);
+    expect(worldMidY * pinched.zoom + pinched.panY).toBeCloseTo(300, 3);
+  });
+
+  test("renders storage/bucket/document shapes, custom hex tones, border none, and obstacle-aware boundarySelfRelations in Canvas & SVG", () => {
+    const darkPalette = getCanvasPalette("dark");
+    expect(resolveElementTone(darkPalette, "#8B5CF6").accent).toBe("#8B5CF6");
+    expect(resolveElementTone(darkPalette, "purple").accent).toBe("#A78BFA");
+    expect(resolveElementTone(darkPalette, "not-a-color")).toBe(
+      darkPalette.defaultTone,
+    );
+
+    const baseScene = makeSimpleScene(true);
+    const mallNode = baseScene.nodes[asFqn("mall")]!;
+    const apiNode = baseScene.nodes[asFqn("mall.api")]!;
+    const payNode = baseScene.nodes[asFqn("pay")]!;
+
+    const styledScene: LayoutScene = {
+      ...baseScene,
+      nodes: {
+        [asFqn("mall")]: mallNode,
+        [asFqn("mall.api")]: {
+          ...apiNode,
+          frontier: {
+            ...apiNode.frontier,
+            element: {
+              ...apiNode.frontier.element,
+              style: { shape: "storage", color: "#8B5CF6", border: "none" },
+            },
+          },
+        },
+        [asFqn("pay")]: {
+          ...payNode,
+          frontier: {
+            ...payNode.frontier,
+            element: {
+              ...payNode.frontier.element,
+              style: { shape: "bucket", color: "orange", border: "solid" },
+            },
+          },
+        },
+      },
+      boundarySelfRelations: [
+        {
+          containerId: asFqn("mall"),
+          descendantId: asFqn("mall.api"),
+          direction: "down",
+          relation: {
+            id: "b1",
+            source: asFqn("mall"),
+            target: asFqn("mall.api"),
+            title: "Health probe",
+            technology: null,
+            kind: null,
+            line: "dashed",
+          },
+        },
+      ],
+    };
+
+    const svg = renderSceneToSvg(styledScene, { theme: "dark" });
+    expect(svg).toContain("#8B5CF6");
+    expect(svg).toContain('stroke="none"');
+    expect(svg).toContain("⤓1");
+    expect(svg).toContain("data-boundary-link=");
+
+    // Document shape renders cleanly too
+    const docScene: LayoutScene = {
+      ...styledScene,
+      nodes: {
+        ...styledScene.nodes,
+        [asFqn("pay")]: {
+          ...payNode,
+          frontier: {
+            ...payNode.frontier,
+            element: {
+              ...payNode.frontier.element,
+              style: { shape: "document", color: "pink", border: "solid" },
+            },
+          },
+        },
+      },
+    };
+    expect(renderSceneToSvg(docScene, { theme: "light" })).toContain("#DB2777");
+
+    // SceneAnimator emits boundaryLinks and highlights them when either endpoint is selected
+    const animator = new SceneAnimator();
+    animator.transitionTo(
+      styledScene,
+      {
+        enteredFrom: new Map(),
+        exitedInto: new Map(),
+        edgeSplitFrom: new Map(),
+        edgeMergedInto: new Map(),
+      },
+      { panX: 0, panY: 0, zoom: 1 },
+    );
+    const frame = animator.buildFrame(1000, 600, {
+      hoveredNodeId: null,
+      hoveredEdgeId: null,
+      selectedNodeId: asFqn("mall"),
+      selectedEdgeId: null,
+    });
+    expect(frame.displayList.boundaryLinks?.length).toBe(1);
+    expect(frame.displayList.boundaryLinks?.[0]?.isHighlighted).toBe(true);
+    expect(frame.displayList.boundaryLinks?.[0]?.isDockedStub).toBe(false);
+
+    // When all 4 straight walls are blocked by sibling cards, computeBoundaryLinks falls back to a clean 14px docked stub
+    const boxedLinks = computeBoundaryLinks(
+      [
+        {
+          id: asFqn("c"),
+          mode: "container",
+          rect: { x: 0, y: 0, width: 600, height: 500 },
+          headerHeight: 36,
+          opacity: 1,
+          isSpotlighted: true,
+        },
+        {
+          id: asFqn("c.center"),
+          mode: "leaf",
+          rect: { x: 220, y: 200, width: 160, height: 80 },
+          headerHeight: 0,
+          opacity: 1,
+          isSpotlighted: true,
+        },
+        {
+          id: asFqn("c.top"),
+          mode: "leaf",
+          rect: { x: 200, y: 60, width: 200, height: 80 },
+          headerHeight: 0,
+          opacity: 1,
+          isSpotlighted: true,
+        },
+        {
+          id: asFqn("c.bottom"),
+          mode: "leaf",
+          rect: { x: 200, y: 340, width: 200, height: 80 },
+          headerHeight: 0,
+          opacity: 1,
+          isSpotlighted: true,
+        },
+        {
+          id: asFqn("c.left"),
+          mode: "leaf",
+          rect: { x: 20, y: 180, width: 140, height: 120 },
+          headerHeight: 0,
+          opacity: 1,
+          isSpotlighted: true,
+        },
+        {
+          id: asFqn("c.right"),
+          mode: "leaf",
+          rect: { x: 430, y: 180, width: 140, height: 120 },
+          headerHeight: 0,
+          opacity: 1,
+          isSpotlighted: true,
+        },
+      ],
+      [
+        {
+          containerId: asFqn("c"),
+          descendantId: asFqn("c.center"),
+          direction: "down",
+          relation: {
+            id: "b_boxed",
+            source: asFqn("c"),
+            target: asFqn("c.center"),
+            title: "Boxed probe",
+            technology: null,
+            kind: null,
+            line: "dashed",
+          },
+        },
+      ],
+    );
+    expect(boxedLinks.length).toBe(1);
+    expect(boxedLinks[0]?.isDockedStub).toBe(true);
+    expect(boxedLinks[0]?.points[0]?.y).toBe(186);
+    expect(boxedLinks[0]?.points[1]?.y).toBe(200);
   });
 });
