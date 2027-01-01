@@ -2,7 +2,7 @@
   "name": "unfurl-vscode",
   "displayName": "Unfurl — In-Place Architecture Canvas",
   "description": "120fps in-place unfurling C4 architecture canvas for LikeC4 (.c4) and ArchModel JSON with bidirectional source navigation.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "zzqdeco",
   "license": "Apache-2.0",
   "private": true,

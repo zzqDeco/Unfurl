@@ -21,7 +21,7 @@ Instead of jumping between disconnected static C4 pages when drilling into a sub
 
 ```bash
 # Install the Node.js-native CLI globally (works with npm / pnpm / yarn / bun):
-npm install -g https://github.com/zzqDeco/Unfurl/releases/download/v0.4.0/zzqdeco-unfurl-cli-0.4.0.tgz
+npm install -g https://github.com/zzqDeco/Unfurl/releases/download/v0.5.0/zzqdeco-unfurl-cli-0.5.0.tgz
 
 # Launch live interactive studio against a LikeC4 (.c4) workspace or ArchModel JSON:
 unfurl ./examples/ecommerce-platform --port 4321
@@ -49,10 +49,10 @@ Unfurl's rendering, projection, and incremental layout engine is packaged as a f
 
 ```bash
 # Install the embeddable Canvas SDK (works with npm / pnpm / yarn / bun):
-npm add https://github.com/zzqDeco/Unfurl/releases/download/v0.4.0/zzqdeco-unfurl-0.4.0.tgz
+npm add https://github.com/zzqDeco/Unfurl/releases/download/v0.5.0/zzqdeco-unfurl-0.5.0.tgz
 
 # Install the VS Code / Cursor extension from a GitHub Release .vsix:
-code --install-extension unfurl-vscode-0.4.0.vsix
+code --install-extension unfurl-vscode-0.5.0.vsix
 ```
 
 ```ts
