@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { Duplex } from "node:stream";
-import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import type { ArchModel } from "@unfurl/contracts";
 import chokidar from "chokidar";
 import { resolveWebDistDir } from "./static-builder.ts";
@@ -19,25 +19,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
   ".ico": "image/x-icon",
 };
 
-const WATCHED_EXTS = new Set([
-  ".c4",
-  ".likec4",
-  ".json",
-  ".ts",
-  ".tsx",
-  ".go",
-  ".rs",
-  ".py",
-  ".yml",
-  ".yaml",
-]);
-
-const WATCHED_BASENAMES = new Set([
-  "go.mod",
-  "go.work",
-  "cargo.toml",
-  "pyproject.toml",
-]);
+const WATCHED_EXTS = new Set([".c4", ".likec4", ".json"]);
 
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
@@ -194,8 +176,7 @@ export function startStudioServer(options: StudioServerOptions): Server {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleReload = (filePath: string) => {
       const ext = extname(filePath).toLowerCase();
-      const base = basename(filePath).toLowerCase();
-      if (!WATCHED_EXTS.has(ext) && !WATCHED_BASENAMES.has(base)) {
+      if (!WATCHED_EXTS.has(ext)) {
         return;
       }
       if (debounceTimer) clearTimeout(debounceTimer);

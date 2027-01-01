@@ -1,7 +1,7 @@
 {
   "name": "unfurl-vscode",
   "displayName": "Unfurl — In-Place Architecture Canvas",
-  "description": "120fps in-place unfurling C4 architecture canvas for LikeC4 (.c4), TypeScript, Go, Rust, Python, Docker Compose, and Kubernetes with bidirectional code navigation.",
+  "description": "120fps in-place unfurling C4 architecture canvas for LikeC4 (.c4) and ArchModel JSON with bidirectional source navigation.",
   "version": "0.4.0",
   "publisher": "zzqdeco",
   "license": "Apache-2.0",
@@ -21,12 +21,7 @@
     "architecture",
     "diagram",
     "unfurl",
-    "typescript",
-    "golang",
-    "rust",
-    "python",
-    "kubernetes",
-    "docker-compose"
+    "canvas"
   ],
   "repository": {
     "type": "git",
@@ -37,9 +32,6 @@
     "onLanguage:likec4",
     "workspaceContains:**/*.c4",
     "workspaceContains:**/*.likec4",
-    "workspaceContains:go.mod",
-    "workspaceContains:Cargo.toml",
-    "workspaceContains:pyproject.toml",
     "onCommand:unfurl.openCanvas",
     "onCommand:unfurl.revealAtCursor",
     "onCommand:unfurl.exportSvg"
@@ -69,7 +61,6 @@
   },
   "dependencies": {
     "@unfurl/contracts": "workspace:*",
-    "@unfurl/extractors": "workspace:*",
     "@unfurl/sdk": "workspace:*"
   }
 }

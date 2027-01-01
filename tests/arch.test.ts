@@ -264,26 +264,8 @@ describe("Unfurl Clean Architecture Import Boundaries", () => {
     }
   });
 
-  test("packages/extractors imports only @unfurl/contracts, node:*, or relative modules (Node + Bun portable)", () => {
-    const dir = join(REPO_ROOT, "packages/extractors/src");
-    const files = collectSourceFiles(dir);
-    expect(files.length).toBeGreaterThan(0);
-    for (const file of files) {
-      for (const spec of extractImportSpecifiers(file)) {
-        const allowed =
-          spec.startsWith(".") ||
-          spec === "@unfurl/contracts" ||
-          spec.startsWith("node:");
-        expect(
-          allowed,
-          `${relative(REPO_ROOT, file)} imported forbidden module '${spec}'`,
-        ).toBe(true);
-      }
-      expect(
-        extractIdentifiers(file).has("Bun"),
-        `${relative(REPO_ROOT, file)} referenced Bun-only global 'Bun'`,
-      ).toBe(false);
-    }
+  test("scope restraint: packages/extractors does not exist (Unfurl consumes only LikeC4 and ArchModel JSON)", () => {
+    expect(existsSync(join(REPO_ROOT, "packages/extractors"))).toBe(false);
   });
 
   test("apps/vscode/src never imports likec4, c4-loader, react, or bun:*", () => {

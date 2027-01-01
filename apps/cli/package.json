@@ -9,7 +9,6 @@
   "dependencies": {
     "@unfurl/c4-loader": "workspace:*",
     "@unfurl/contracts": "workspace:*",
-    "@unfurl/extractors": "workspace:*",
     "@unfurl/layout": "workspace:*",
     "@unfurl/projection": "workspace:*",
     "@unfurl/renderer": "workspace:*",

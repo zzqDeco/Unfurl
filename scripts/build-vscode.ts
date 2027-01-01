@@ -84,7 +84,7 @@ async function main(): Promise<void> {
     writeFileSync(
       join(extDir, "README.md"),
       `# Unfurl for VS Code / Cursor\n\n` +
-        `Interactive 120fps in-place unfurling C4 architecture canvas for LikeC4 (\`.c4\`), TypeScript, Go, Rust, Python, Docker Compose, and Kubernetes.\n\n` +
+        `Interactive 120fps in-place unfurling C4 architecture canvas for LikeC4 (\`.c4\`) workspaces and \`ArchModel\` JSON.\n\n` +
         `## Commands\n` +
         `- \`Unfurl: Open Architecture Canvas\` (\`Cmd+Alt+U\` / \`Ctrl+Alt+U\`)\n` +
         `- \`Unfurl: Reveal Element at Cursor\`\n` +

@@ -44,42 +44,53 @@ function linkExternalDep(
 async function verifyNodeCliPackage(
   cliBinPath: string,
   tmpRoot: string,
-): Promise<{ readonly goElements: number; readonly svgBytes: number; readonly htmlBytes: number }> {
-  // Create a minimal multi-package Go fixture so we smoke-test Go extraction + SVG + HTML + live Node HTTP server
-  const goDir = join(tmpRoot, "go-smoke");
-  mkdirSync(join(goDir, "cmd/api"), { recursive: true });
-  mkdirSync(join(goDir, "internal/store"), { recursive: true });
-  writeFileSync(join(goDir, "go.mod"), "module example.com/smoke\n\ngo 1.22\n", "utf8");
+): Promise<{ readonly c4Elements: number; readonly svgBytes: number; readonly htmlBytes: number }> {
+  // Create a minimal official LikeC4 (.c4) fixture so we smoke-test .c4 compilation,
+  // ArchModel JSON export, offline single-file HTML, and live Node HTTP studio under pure `node`
+  const c4Dir = join(tmpRoot, "c4-smoke");
+  mkdirSync(c4Dir, { recursive: true });
+  const c4File = join(c4Dir, "architecture.c4");
   writeFileSync(
-    join(goDir, "cmd/api/main.go"),
-    `package main\nimport "example.com/smoke/internal/store"\nfunc main() { _ = store.Open }\n`,
-    "utf8",
-  );
-  writeFileSync(
-    join(goDir, "internal/store/db.go"),
-    `package store\nfunc Open() {}\n`,
+    c4File,
+    `specification {
+  element system
+  element service
+  element db { style { shape cylinder } }
+}
+model {
+  shop = system 'Shop' {
+    api = service 'API'
+    store = db 'DB'
+    api -> store 'SQL'
+  }
+  pay = system 'Pay'
+  shop.api -> pay 'Charge'
+}
+`,
     "utf8",
   );
 
-  // 1. dump-json under pure `node`
-  const dumpRaw = execFileSync("node", [cliBinPath, "dump-json", goDir], {
+  // 1. dump-json `.c4` compilation under pure `node`
+  const dumpRaw = execFileSync("node", [cliBinPath, "dump-json", c4File], {
     cwd: tmpRoot,
     encoding: "utf8",
   });
-  const goModel = JSON.parse(dumpRaw) as {
+  const c4Model = JSON.parse(dumpRaw) as {
     elements: Record<string, unknown>;
     relations: unknown[];
   };
-  const goElements = Object.keys(goModel.elements).length;
-  if (goElements < 3 || goModel.relations.length < 1) {
+  const c4Elements = Object.keys(c4Model.elements).length;
+  if (c4Elements < 4 || c4Model.relations.length < 2) {
     throw new Error(
-      `Node CLI Go extraction failed: elements=${goElements}, relations=${goModel.relations.length}`,
+      `Node CLI .c4 compilation failed: elements=${c4Elements}, relations=${c4Model.relations.length}`,
     );
   }
 
-  // 2. export SVG under pure `node`
+  // 2. export SVG from canonical ArchModel JSON under pure `node`
+  const jsonModelPath = join(tmpRoot, "smoke-model.json");
+  writeFileSync(jsonModelPath, dumpRaw, "utf8");
   const svgOut = join(tmpRoot, "smoke.svg");
-  execFileSync("node", [cliBinPath, "export", goDir, "--out", svgOut], {
+  execFileSync("node", [cliBinPath, "export", jsonModelPath, "--out", svgOut], {
     cwd: tmpRoot,
     encoding: "utf8",
   });
@@ -92,7 +103,7 @@ async function verifyNodeCliPackage(
   const htmlOut = join(tmpRoot, "smoke.html");
   execFileSync(
     "node",
-    [cliBinPath, "build", goDir, "--single-file", "--out", htmlOut],
+    [cliBinPath, "build", c4File, "--single-file", "--out", htmlOut],
     {
       cwd: tmpRoot,
       encoding: "utf8",
@@ -107,7 +118,7 @@ async function verifyNodeCliPackage(
   }
 
   // 4. Live HTTP + WebSocket server under pure `node` on ephemeral port 0
-  const child = spawn("node", [cliBinPath, goDir, "--port", "0"], {
+  const child = spawn("node", [cliBinPath, c4File, "--port", "0"], {
     cwd: tmpRoot,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -169,7 +180,7 @@ async function verifyNodeCliPackage(
   }
 
   return {
-    goElements,
+    c4Elements,
     svgBytes: Buffer.byteLength(svg, "utf8"),
     htmlBytes: Buffer.byteLength(html, "utf8"),
   };

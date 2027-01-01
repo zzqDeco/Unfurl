@@ -599,7 +599,7 @@ async function buildCliPackage(version: string): Promise<string> {
     name: "@zzqdeco/unfurl-cli",
     version,
     description:
-      "Node.js & Bun native CLI for Unfurl: live architecture studio, Go/Rust/Python/TS/Infra/LikeC4 extractors, SVG/HTML export, and visual Git diff.",
+      "Node.js & Bun native CLI for Unfurl: live LikeC4 (.c4) & ArchModel JSON studio, headless vector SVG & offline HTML export, and visual architecture diff.",
     license: "Apache-2.0",
     type: "module",
     engines: {
@@ -646,16 +646,16 @@ npm install -g https://github.com/zzqDeco/Unfurl/releases/download/v${version}/z
 ## Usage
 
 \`\`\`bash
-# Live studio against .c4, TypeScript, Go, Rust, Python, or Docker Compose / K8s
-unfurl ./my-project --port 4321
-unfurl ./my-go-service --from go --port 4321
+# Live studio against a LikeC4 (.c4) workspace or canonical ArchModel JSON
+unfurl ./examples/ecommerce-platform --port 4321
+unfurl ./arch-model.json --port 4321
 
 # Export crisp headless Vector SVG or 100% offline single-file HTML
-unfurl export ./my-project --out arch.svg --theme light
-unfurl build ./my-project --single-file --out arch.html
+unfurl export ./examples/ecommerce-platform --out arch.svg --theme light
+unfurl build ./examples/ecommerce-platform --single-file --out arch.html
 
-# Visual Architecture Diff across Git commits
-unfurl diff --git main HEAD --export diff.svg --only-changes
+# Visual Architecture Diff across snapshots or Git refs
+unfurl diff --git main HEAD ./architecture --export diff.svg --only-changes
 \`\`\`
 `,
     "utf8",

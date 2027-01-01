@@ -1,16 +1,8 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ArchModel, SourceLocation } from "@unfurl/contracts";
-import {
-  detectSourceKind,
-  extractFromGoWorkspace,
-  extractFromInfraManifests,
-  extractFromPythonWorkspace,
-  extractFromRustWorkspace,
-  extractFromTsWorkspace,
-} from "@unfurl/extractors";
 import * as vscode from "vscode";
 import {
   findBestElementForLocation,
@@ -38,33 +30,33 @@ function makeNonce(): string {
   return out;
 }
 
+const IGNORED_JSON_BASENAMES = new Set([
+  "package.json",
+  "tsconfig.json",
+  "likec4.config.json",
+]);
+
+function isArchModelJsonPath(filePath: string): boolean {
+  try {
+    if (!statSync(filePath).isFile()) return false;
+  } catch {
+    return false;
+  }
+  const ext = extname(filePath).toLowerCase();
+  const base = basename(filePath).toLowerCase();
+  return ext === ".json" && !IGNORED_JSON_BASENAMES.has(base);
+}
+
 /**
- * Loads an ArchModel from a local workspace/file.
- * - TS workspaces, Docker Compose/K8s YAML, and JSON models run in-process via `@unfurl/extractors`.
- * - `.c4`/`.likec4` workspaces invoke the official `unfurl dump-json` CLI (preserving black-box LikeC4 isolation).
+ * Loads an ArchModel from a local LikeC4 (`.c4`/`.likec4`) workspace or canonical ArchModel JSON file.
+ * `.c4` compilation delegates to the `@zzqdeco/unfurl-cli` binary (preserving black-box LikeC4 isolation).
  */
 async function loadModelForTarget(
   targetPath: string,
   workspaceRoot: string,
 ): Promise<ArchModel> {
-  const kind = detectSourceKind(targetPath);
-  if (kind === "json") {
+  if (isArchModelJsonPath(targetPath)) {
     return JSON.parse(readFileSync(targetPath, "utf8")) as ArchModel;
-  }
-  if (kind === "ts") {
-    return extractFromTsWorkspace(targetPath);
-  }
-  if (kind === "go") {
-    return extractFromGoWorkspace(targetPath);
-  }
-  if (kind === "rust") {
-    return extractFromRustWorkspace(targetPath);
-  }
-  if (kind === "py") {
-    return extractFromPythonWorkspace(targetPath);
-  }
-  if (kind === "infra") {
-    return extractFromInfraManifests(targetPath);
   }
 
   // Delegate `.c4` compilation to the installed `@zzqdeco/unfurl-cli` binary (or local workspace CLI)
@@ -113,13 +105,7 @@ function chooseTargetFromContext(): {
 
   if (editorFile) {
     const ext = extname(editorFile).toLowerCase();
-    if (
-      ext === ".c4" ||
-      ext === ".likec4" ||
-      ext === ".yml" ||
-      ext === ".yaml" ||
-      ext === ".json"
-    ) {
+    if (ext === ".c4" || ext === ".likec4" || isArchModelJsonPath(editorFile)) {
       return { targetPath: editorFile, workspaceRoot };
     }
   }
@@ -146,7 +132,7 @@ class UnfurlPanelManager {
     const chosen = chooseTargetFromContext();
     if (!chosen) {
       void vscode.window.showWarningMessage(
-        "Unfurl: Open a workspace folder or .c4 / YAML / TypeScript file first.",
+        "Unfurl: Open a LikeC4 (.c4) workspace or ArchModel JSON file first.",
       );
       return;
     }
@@ -352,20 +338,10 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.workspace.onDidSaveTextDocument((doc) => {
       const ext = extname(doc.fileName).toLowerCase();
-      const base = basename(doc.fileName).toLowerCase();
       if (
         ext === ".c4" ||
         ext === ".likec4" ||
-        ext === ".ts" ||
-        ext === ".tsx" ||
-        ext === ".go" ||
-        ext === ".rs" ||
-        ext === ".py" ||
-        ext === ".yml" ||
-        ext === ".yaml" ||
-        base === "go.mod" ||
-        base === "cargo.toml" ||
-        base === "pyproject.toml"
+        isArchModelJsonPath(doc.fileName)
       ) {
         void manager.reloadCurrentModel();
       }
