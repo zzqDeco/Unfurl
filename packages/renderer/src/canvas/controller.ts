@@ -9,6 +9,11 @@ import type {
 } from "@unfurl/contracts";
 import { SceneAnimator, type InteractionOverlayState } from "../core/animator.ts";
 import {
+  classifyWheelGesture,
+  computePinchCamera,
+  createWheelGestureTracker,
+} from "../core/gestures.ts";
+import {
   computeMinimapLayout,
   isPointInMinimap,
   minimapPointToCamera,
@@ -136,6 +141,14 @@ export class UnfurlCanvasController {
   private dragMoved = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private readonly wheelTracker = createWheelGestureTracker();
+  private readonly activeTouchPointers = new Map<number, Point>();
+  private pinchOccurred = false;
+  private lastTouchTap: {
+    readonly timeMs: number;
+    readonly clientX: number;
+    readonly clientY: number;
+  } | null = null;
 
   private spaceHeld = false;
   private shiftHeld = false;
@@ -499,6 +512,9 @@ export class UnfurlCanvasController {
     this.spaceHeld = false;
     this.shiftHeld = false;
     this.heldPanDirs.clear();
+    this.activeTouchPointers.clear();
+    this.pinchOccurred = false;
+    this.lastTouchTap = null;
     this.isPanning = false;
     this.isScrubbingMinimap = false;
     this.hoveringMinimap = false;
@@ -507,7 +523,7 @@ export class UnfurlCanvasController {
   };
 
   private readonly onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0 && e.button !== 1) return;
+    if (e.pointerType !== "touch" && e.button !== 0 && e.button !== 1) return;
     if (e.button === 1) {
       e.preventDefault();
     }
@@ -516,10 +532,27 @@ export class UnfurlCanvasController {
       this.canvas.focus({ preventScroll: true });
     }
 
+    const sx = e.clientX - this.canvasLeft;
+    const sy = e.clientY - this.canvasTop;
+
+    // Track multi-touch pointers for seamless two-finger pinch-to-zoom & pan
+    if (e.pointerType === "touch") {
+      this.activeTouchPointers.set(e.pointerId, { x: sx, y: sy });
+      this.canvas.setPointerCapture(e.pointerId);
+      if (this.activeTouchPointers.size >= 2) {
+        this.isScrubbingMinimap = false;
+        this.isPanning = false;
+        this.pinchOccurred = true;
+        this.dragMoved = true;
+        this.lastTouchTap = null;
+        this.updateCursor();
+        return;
+      }
+      this.pinchOccurred = false;
+    }
+
     // Intercept bottom-left Canvas Minimap click/scrub before world pan/pick
-    if (e.button === 0 && !this.spaceHeld) {
-      const sx = e.clientX - this.canvasLeft;
-      const sy = e.clientY - this.canvasTop;
+    if ((e.pointerType === "touch" || e.button === 0) && !this.spaceHeld) {
       const mm = this.getCurrentMinimapLayout();
       if (isPointInMinimap(mm, sx, sy)) {
         this.isScrubbingMinimap = true;
@@ -551,6 +584,36 @@ export class UnfurlCanvasController {
   };
 
   private readonly onPointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === "touch" && this.activeTouchPointers.has(e.pointerId)) {
+      const nextPt: Point = {
+        x: e.clientX - this.canvasLeft,
+        y: e.clientY - this.canvasTop,
+      };
+      if (this.activeTouchPointers.size >= 2) {
+        const entries = [...this.activeTouchPointers.entries()];
+        const [idA, ptA] = entries[0]!;
+        const [idB, ptB] = entries[1]!;
+        if (e.pointerId === idA || e.pointerId === idB) {
+          const nextCam = computePinchCamera(
+            ptA,
+            ptB,
+            e.pointerId === idA ? nextPt : ptA,
+            e.pointerId === idB ? nextPt : ptB,
+            this.animator.getCamera(),
+            MIN_ZOOM,
+            MAX_ZOOM,
+          );
+          this.activeTouchPointers.set(e.pointerId, nextPt);
+          this.animator.setCameraImmediate(nextCam);
+          this.wake();
+        } else {
+          this.activeTouchPointers.set(e.pointerId, nextPt);
+        }
+        return;
+      }
+      this.activeTouchPointers.set(e.pointerId, nextPt);
+    }
+
     if (this.isScrubbingMinimap) {
       const sx = e.clientX - this.canvasLeft;
       const sy = e.clientY - this.canvasTop;
@@ -627,7 +690,44 @@ export class UnfurlCanvasController {
     }
   };
 
+  private readonly onPointerCancel = (e: PointerEvent): void => {
+    if (e.pointerType === "touch") {
+      this.activeTouchPointers.delete(e.pointerId);
+    }
+    if (this.canvas.hasPointerCapture(e.pointerId)) {
+      this.canvas.releasePointerCapture(e.pointerId);
+    }
+    if (this.activeTouchPointers.size === 0) {
+      this.isPanning = false;
+      this.isScrubbingMinimap = false;
+      this.pinchOccurred = false;
+      this.panOverride = false;
+    }
+    this.updateCursor();
+  };
+
   private readonly onPointerUp = (e: PointerEvent): void => {
+    if (e.pointerType === "touch") {
+      this.activeTouchPointers.delete(e.pointerId);
+      if (this.pinchOccurred) {
+        if (this.canvas.hasPointerCapture(e.pointerId)) {
+          this.canvas.releasePointerCapture(e.pointerId);
+        }
+        if (this.activeTouchPointers.size === 1) {
+          const remaining = [...this.activeTouchPointers.values()][0]!;
+          this.isPanning = true;
+          this.dragMoved = true;
+          this.lastPointerX = remaining.x + this.canvasLeft;
+          this.lastPointerY = remaining.y + this.canvasTop;
+        } else if (this.activeTouchPointers.size === 0) {
+          this.pinchOccurred = false;
+          this.isPanning = false;
+        }
+        this.updateCursor();
+        return;
+      }
+    }
+
     if (this.isScrubbingMinimap) {
       this.isScrubbingMinimap = false;
       if (this.canvas.hasPointerCapture(e.pointerId)) {
@@ -646,6 +746,35 @@ export class UnfurlCanvasController {
     this.updateCursor();
 
     if (this.dragMoved || wasPanOverride || this.spaceHeld) return;
+
+    // Touch double-tap to unfurl / refurl (since touch-action: none suppresses browser dblclick)
+    if (e.pointerType === "touch") {
+      const now = performance.now();
+      if (
+        this.lastTouchTap &&
+        now - this.lastTouchTap.timeMs <= 320 &&
+        Math.hypot(
+          e.clientX - this.lastTouchTap.clientX,
+          e.clientY - this.lastTouchTap.clientY,
+        ) <= 24
+      ) {
+        this.lastTouchTap = null;
+        const dblHit = this.pickAtClient(e.clientX, e.clientY, true);
+        if (dblHit && (dblHit.type === "node" || dblHit.type === "container")) {
+          this.callbacks.onUnfurlNode(
+            dblHit.nodeId,
+            dblHit.type === "container" ? "top-left" : "center",
+          );
+          return;
+        }
+      } else {
+        this.lastTouchTap = {
+          timeMs: now,
+          clientX: e.clientX,
+          clientY: e.clientY,
+        };
+      }
+    }
 
     const hit = this.pickAtClient(e.clientX, e.clientY, false);
     if (!hit) {
@@ -702,10 +831,24 @@ export class UnfurlCanvasController {
     const sx = e.clientX - this.canvasLeft;
     const sy = e.clientY - this.canvasTop;
 
-    // Trackpad pinch or Ctrl/Meta wheel -> cursor-centered zoom
-    if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) === 0) {
-      const factor = Math.exp(-e.deltaY * 0.0022);
-      const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, cam.zoom * factor));
+    const decision = classifyWheelGesture(
+      {
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        deltaMode: e.deltaMode,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        shiftKey: e.shiftKey,
+        timestampMs: e.timeStamp > 0 ? e.timeStamp : performance.now(),
+      },
+      this.wheelTracker,
+    );
+
+    if (decision.kind === "zoom") {
+      const nextZoom = Math.min(
+        MAX_ZOOM,
+        Math.max(MIN_ZOOM, cam.zoom * decision.factor),
+      );
       const worldX = (sx - cam.panX) / cam.zoom;
       const worldY = (sy - cam.panY) / cam.zoom;
       this.animator.setCameraImmediate({
@@ -715,8 +858,8 @@ export class UnfurlCanvasController {
       });
     } else {
       this.animator.setCameraImmediate({
-        panX: cam.panX - e.deltaX,
-        panY: cam.panY - e.deltaY,
+        panX: cam.panX + decision.dx,
+        panY: cam.panY + decision.dy,
         zoom: cam.zoom,
       });
     }
@@ -725,9 +868,13 @@ export class UnfurlCanvasController {
 
   private bindEvents(): void {
     this.canvas.style.cursor = "grab";
+    if (!this.canvas.style.touchAction) {
+      this.canvas.style.touchAction = "none";
+    }
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     this.canvas.addEventListener("pointermove", this.onPointerMove);
     this.canvas.addEventListener("pointerup", this.onPointerUp);
+    this.canvas.addEventListener("pointercancel", this.onPointerCancel);
     this.canvas.addEventListener("dblclick", this.onDoubleClick);
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
 
@@ -763,9 +910,12 @@ export class UnfurlCanvasController {
       this.rafId = null;
     }
     this.heldPanDirs.clear();
+    this.activeTouchPointers.clear();
+    this.pinchOccurred = false;
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
     this.canvas.removeEventListener("pointerup", this.onPointerUp);
+    this.canvas.removeEventListener("pointercancel", this.onPointerCancel);
     this.canvas.removeEventListener("dblclick", this.onDoubleClick);
     this.canvas.removeEventListener("wheel", this.onWheel);
 

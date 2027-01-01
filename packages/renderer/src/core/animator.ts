@@ -1,4 +1,5 @@
 import type {
+  BoundarySelfRelation,
   CameraState,
   DisplayEdgeItem,
   DisplayList,
@@ -15,6 +16,10 @@ import type {
   TransitionLineage,
 } from "@unfurl/contracts";
 import RBush, { type BBox } from "rbush";
+import {
+  computeBoundaryLinks,
+  type BoundaryLinkNodeInput,
+} from "./boundary-links.ts";
 import { UNFURL_SPRINGS } from "./design-tokens.ts";
 import {
   buildLabelObstacleTree,
@@ -239,6 +244,7 @@ export class SceneAnimator {
   >();
   private labelLayoutCount = 0;
   private cachedWorldBounds: Rect = { x: 0, y: 0, width: 0, height: 0 };
+  private boundarySelfRelations: readonly BoundarySelfRelation[] = [];
 
   constructor() {
     // Lazily rebuild world RBush on demand if pick() is invoked mid-animation while hitMapDirty
@@ -333,6 +339,7 @@ export class SceneAnimator {
     this.hitMapDirty = true;
     this.drawOrderDirty = true;
     this.worldMoving = !isInitial;
+    this.boundarySelfRelations = nextScene.boundarySelfRelations ?? [];
 
     // Snapshot previous node instantaneous rects before updating activeNodes
     const prevRects = new Map<Fqn, Rect>();
@@ -1055,6 +1062,37 @@ export class SceneAnimator {
     for (const anim of this.activeEdges.values()) emitEdge(anim);
     for (const anim of this.exitingEdges.values()) emitEdge(anim);
 
+    // 3. Compute lightweight obstacle-checked boundary links for ancestor-to-descendant self-relations
+    const boundarySelfRelations = this.boundarySelfRelations;
+    let boundaryLinks = undefined;
+    if (boundarySelfRelations.length > 0) {
+      const boundaryNodeInputs: BoundaryLinkNodeInput[] = [];
+      for (const anim of this.activeNodes.values()) {
+        if (anim.isExiting || anim.opacity.pos < 0.1) continue;
+        boundaryNodeInputs.push({
+          id: anim.id,
+          mode: anim.layoutNode.mode,
+          rect: {
+            x: anim.x.pos,
+            y: anim.y.pos,
+            width: Math.max(1, anim.w.pos),
+            height: Math.max(1, anim.h.pos),
+          },
+          headerHeight: anim.layoutNode.headerHeight,
+          opacity: Math.min(1, Math.max(0, anim.opacity.pos)),
+          isSpotlighted: anim.layoutNode.frontier.isSpotlighted,
+        });
+      }
+      boundaryLinks = computeBoundaryLinks(
+        boundaryNodeInputs,
+        boundarySelfRelations,
+        {
+          hoveredNodeId: interaction.hoveredNodeId,
+          selectedNodeId: interaction.selectedNodeId,
+        },
+      );
+    }
+
     // Rebuild RBush eagerly ONLY when settled (initial load or post-animation settle).
     // During mid-flight spring frames, rebuild is deferred lazily until `hitMap.pick()` is actually invoked.
     if (this.hitMapDirty && !animating) {
@@ -1070,6 +1108,7 @@ export class SceneAnimator {
         viewportHeight,
         nodes: allNodes,
         edges: finalEdges,
+        boundaryLinks,
         worldBounds,
         minimapNodes,
       },

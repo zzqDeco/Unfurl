@@ -7,12 +7,17 @@ export function asFqn(raw: string): Fqn {
 export type ElementShape =
   | "rectangle"
   | "cylinder"
+  | "storage"
   | "queue"
+  | "bucket"
+  | "document"
   | "person"
   | "browser"
   | "mobile";
 
 export type LineStyle = "solid" | "dashed" | "dotted";
+
+export type BorderStyle = LineStyle | "none";
 
 export interface SourceLocation {
   readonly file: string;
@@ -28,7 +33,7 @@ export interface ElementLink {
 export interface ElementStyle {
   readonly shape: ElementShape;
   readonly color: string;
-  readonly border: LineStyle;
+  readonly border: BorderStyle;
 }
 
 export interface ElementSpec {

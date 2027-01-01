@@ -1,5 +1,6 @@
 import type { Fqn } from "./model.ts";
 import type {
+  BoundarySelfRelation,
   FrontierNode,
   FrontierNodeMode,
   LayoutDirection,
@@ -50,4 +51,5 @@ export interface LayoutScene {
   readonly nodes: Readonly<Record<Fqn, LayoutNode>>;
   readonly orderedNodeIds: readonly Fqn[];
   readonly edges: readonly LayoutEdge[];
+  readonly boundarySelfRelations?: readonly BoundarySelfRelation[];
 }

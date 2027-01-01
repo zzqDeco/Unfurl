@@ -3,6 +3,12 @@ export {
   type InteractionOverlayState,
 } from "./animator.ts";
 export {
+  computeBoundaryLinks,
+  countBoundaryRelationsByContainer,
+  type BoundaryLinkInteraction,
+  type BoundaryLinkNodeInput,
+} from "./boundary-links.ts";
+export {
   ACTIVE_MAX_TEXT_PX,
   buildLabelObstacleBoxes,
   buildLabelObstacleTree,
@@ -17,6 +23,14 @@ export {
   type LabelObstacleNode,
   type ResolvedEdgeLabel,
 } from "./edge-label-layout.ts";
+export {
+  classifyWheelGesture,
+  computePinchCamera,
+  createWheelGestureTracker,
+  type WheelGestureDecision,
+  type WheelGestureSample,
+  type WheelGestureTracker,
+} from "./gestures.ts";
 export {
   SpatialHitMap,
   type HitEdgeInput,
@@ -63,6 +77,7 @@ export {
 export {
   formatDiffSummaryBadge,
   getCanvasPalette,
+  resolveElementTone,
   resolveSemanticStroke,
   toCssVariables,
   UNFURL_FONTS,

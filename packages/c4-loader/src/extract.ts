@@ -2,6 +2,7 @@ import {
   asFqn,
   type ArchModel,
   type AtomicRelation,
+  type BorderStyle,
   type ElementLink,
   type ElementShape,
   type ElementSpec,
@@ -95,10 +96,15 @@ function extractText(value: unknown): string | null {
 function normalizeShape(raw: string | undefined): ElementShape {
   switch (raw) {
     case "cylinder":
-    case "storage":
       return "cylinder";
+    case "storage":
+      return "storage";
     case "queue":
       return "queue";
+    case "bucket":
+      return "bucket";
+    case "document":
+      return "document";
     case "person":
     case "actor":
       return "person";
@@ -113,6 +119,13 @@ function normalizeShape(raw: string | undefined): ElementShape {
 
 function normalizeLine(raw: string | null | undefined): LineStyle {
   if (raw === "dashed" || raw === "dotted") {
+    return raw;
+  }
+  return "solid";
+}
+
+function normalizeBorder(raw: string | null | undefined): BorderStyle {
+  if (raw === "dashed" || raw === "dotted" || raw === "none") {
     return raw;
   }
   return "solid";
@@ -204,7 +217,7 @@ export function normalizeLikeC4Model(
       style: {
         shape: normalizeShape(rawShape),
         color: rawColor,
-        border: normalizeLine(rawBorder),
+        border: normalizeBorder(rawBorder),
       },
       ...(sourceLocation ? { sourceLocation } : {}),
     };

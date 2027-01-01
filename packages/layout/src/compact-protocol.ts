@@ -214,5 +214,6 @@ export function hydrateLayoutScene(
     nodes,
     orderedNodeIds: frontier.orderedNodeIds,
     edges,
+    boundarySelfRelations: frontier.boundarySelfRelations,
   };
 }

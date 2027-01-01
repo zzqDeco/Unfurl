@@ -120,15 +120,28 @@ describe("@unfurl/cli export, build, diff, and dump-json", () => {
       expect(diffSvg).toContain("Pay v2");
       expect(diffSvg).toContain("#FBBF24");
 
-      // 5. dump-json --from ts self-extracts this monorepo end-to-end
-      const selfJsonRaw = execFileSync(
+      // 5. Canonical ArchModel JSON round-trips directly through dump-json and --check
+      const jsonDumpRaw = execFileSync(
         "bun",
-        ["run", CLI_ENTRY, "dump-json", REPO_ROOT, "--from", "ts"],
+        ["run", CLI_ENTRY, "dump-json", baseJson],
         { cwd: REPO_ROOT, encoding: "utf8" },
       );
-      const selfModel = JSON.parse(selfJsonRaw) as ArchModel;
-      expect(Object.keys(selfModel.elements)).toContain("packages.contracts");
-      expect(selfModel.relations.length).toBeGreaterThan(15);
+      const reloadedModel = JSON.parse(jsonDumpRaw) as ArchModel;
+      expect(Object.keys(reloadedModel.elements).length).toBe(
+        Object.keys(model.elements).length,
+      );
+
+      const jsonCheckRaw = execFileSync(
+        "bun",
+        ["run", CLI_ENTRY, baseJson, "--check"],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      const jsonCheck = JSON.parse(jsonCheckRaw.trim()) as {
+        ok: boolean;
+        elements: number;
+      };
+      expect(jsonCheck.ok).toBe(true);
+      expect(jsonCheck.elements).toBe(Object.keys(model.elements).length);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

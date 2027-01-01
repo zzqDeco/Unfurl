@@ -2,7 +2,6 @@
 import { join, resolve } from "node:path";
 import { asFqn, type ArchModel } from "../packages/contracts/src/index.ts";
 import { loadArchModelFromWorkspace } from "../packages/c4-loader/src/index.ts";
-import { extractFromTsWorkspace } from "../packages/extractors/src/index.ts";
 import {
   buildStaticSiteDir,
   type StaticWorkspaceSpec,
@@ -90,7 +89,6 @@ async function main(): Promise<void> {
   const modularCloud = await loadArchModelFromWorkspace(
     join(REPO_ROOT, "tests/fixtures/modular-cloud-platform"),
   );
-  const unfurlSelf = extractFromTsWorkspace(REPO_ROOT);
 
   const workspaces: StaticWorkspaceSpec[] = [
     {
@@ -117,12 +115,6 @@ async function main(): Promise<void> {
       subtitle: "Added Fraud Risk Engine, Temporal Saga migration & removed Notify",
       baseModel: ecommerce,
       model: buildEvolvedEcommerceHead(ecommerce),
-    },
-    {
-      id: "unfurl-self",
-      title: "Unfurl Self-Architecture (TS Extractor)",
-      subtitle: "Zero-handwriting architecture auto-extracted from Unfurl's TypeScript monorepo",
-      model: unfurlSelf,
     },
   ];
 

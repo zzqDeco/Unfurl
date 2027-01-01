@@ -4,14 +4,14 @@ import { join } from "node:path";
 
 const REPO_ROOT = join(import.meta.dir, "..");
 const WEB_DIR = join(REPO_ROOT, "apps/web");
-const DIST_DIR = join(WEB_DIR, "dist");
+const OUT_DIR = join(REPO_ROOT, "apps/cli/build/standalone");
 const ENTRY = join(WEB_DIR, "src/main.tsx");
 
 async function main(): Promise<void> {
   if (!existsSync(ENTRY)) {
     throw new Error(`Web Studio entry not found at '${ENTRY}'`);
   }
-  mkdirSync(DIST_DIR, { recursive: true });
+  mkdirSync(OUT_DIR, { recursive: true });
 
   const buildResult = await Bun.build({
     entrypoints: [ENTRY],
@@ -45,8 +45,8 @@ async function main(): Promise<void> {
     cssText = readFileSync(join(WEB_DIR, "src/styles.css"), "utf8");
   }
 
-  writeFileSync(join(DIST_DIR, "standalone-runtime.iife.js"), jsText, "utf8");
-  writeFileSync(join(DIST_DIR, "standalone-runtime.css"), cssText, "utf8");
+  writeFileSync(join(OUT_DIR, "standalone-runtime.iife.js"), jsText, "utf8");
+  writeFileSync(join(OUT_DIR, "standalone-runtime.css"), cssText, "utf8");
 
   console.log(
     JSON.stringify({
