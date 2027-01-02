@@ -397,7 +397,7 @@ import { mountUnfurl } from "@zzqdeco/unfurl";
 
 const diagram = mountUnfurl(canvasElement, {
   theme: "dark",
-  keyboardScope: "element", // isolated to focused canvas; never hijacks host pages
+  keyboardScope: "element", // restricts keyboard listeners to the focused canvas element
 });
 
 await diagram.loadModel(archModel);
@@ -406,10 +406,10 @@ await diagram.unfurl("mall");
 
 ## Subpath Exports
 
-- \`@zzqdeco/unfurl\`: \`mountUnfurl\`, \`UnfurlSession\`, Canvas 2D renderer, projection & contracts.
-- \`@zzqdeco/unfurl/core\`: 100% headless zero-DOM projection + spring/polyline/hit-map kernel.
-- \`@zzqdeco/unfurl/layout\`: \`CompoundIncrementalLayouter\` & focal camera compensation.
-- \`@zzqdeco/unfurl/worker\`: Optional Web Worker entrypoint for off-main-thread ELK layout.
+- \`@zzqdeco/unfurl\`: \`mountUnfurl\`, \`UnfurlSession\`, Canvas 2D renderer, projection engine, and TypeScript contracts.
+- \`@zzqdeco/unfurl/core\`: Headless, zero-DOM projection, spring physics, polyline geometry, hit-map, and vector SVG renderer.
+- \`@zzqdeco/unfurl/layout\`: \`CompoundIncrementalLayouter\` and focal camera compensation utilities.
+- \`@zzqdeco/unfurl/worker\`: Optional Web Worker entry point for off-main-thread ELK layout execution.
 `,
     "utf8",
   );
@@ -650,11 +650,11 @@ npm install -g https://github.com/zzqDeco/Unfurl/releases/download/v${version}/z
 unfurl ./examples/ecommerce-platform --port 4321
 unfurl ./arch-model.json --port 4321
 
-# Export crisp headless Vector SVG or 100% offline single-file HTML
+# Export deterministic vector SVG or a self-contained single-file HTML document
 unfurl export ./examples/ecommerce-platform --out arch.svg --theme light
 unfurl build ./examples/ecommerce-platform --single-file --out arch.html
 
-# Visual Architecture Diff across snapshots or Git refs
+# Compare two workspaces, snapshots, or Git revisions
 unfurl diff --git main HEAD ./architecture --export diff.svg --only-changes
 \`\`\`
 `,
